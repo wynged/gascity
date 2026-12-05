@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -322,9 +323,13 @@ func TestClaimHookWorkRecordsEachFailedRigOnceAcrossRetries(t *testing.T) {
 		{dir: "riga", env: []string{"GC_STORE=riga"}, rig: "riga"},
 		{dir: "rigb", env: []string{"GC_STORE=rigb"}, rig: "rigb"},
 	}
+	// riga and rigb run as concurrent legs, so the count is guarded.
+	var readsMu sync.Mutex
 	reads := map[string]int{}
 	run := hookRigLegRunner("/city", nil, stores, func(_, dir string, _ []string) (string, error) {
+		readsMu.Lock()
 		reads[dir]++
+		readsMu.Unlock()
 		if dir == "city" {
 			return "[]", nil
 		}
@@ -338,8 +343,11 @@ func TestClaimHookWorkRecordsEachFailedRigOnceAcrossRetries(t *testing.T) {
 	if code != 1 || stdout.Len() != 0 {
 		t.Fatalf("claim over failing rigs = %d stdout=%q, want 1 with no result; stderr=%s", code, stdout.String(), stderr.String())
 	}
-	if reads["riga"] < 2 {
-		t.Fatalf("riga read %d times, want the bounded retry to re-read it", reads["riga"])
+	readsMu.Lock()
+	rigaReads := reads["riga"]
+	readsMu.Unlock()
+	if rigaReads < 2 {
+		t.Fatalf("riga read %d times, want the bounded retry to re-read it", rigaReads)
 	}
 	if len(rec.Events) != 2 {
 		t.Fatalf("events = %+v, want one per failed rig", rec.Events)

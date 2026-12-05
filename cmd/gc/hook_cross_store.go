@@ -110,7 +110,9 @@ var hookStoreQueryEnv = hookQueryEnv
 
 // hookStoreRunner runs a work query against one federated store's dir and env.
 // Injectable so the cross-store selection and claim paths can be tested without
-// a real bd subprocess.
+// a real bd subprocess. A fan-out runs its secondary legs concurrently
+// (hookStoreLegs), so a runner given a fan-out of three or more stores is
+// called from several goroutines at once and must be safe for that.
 type hookStoreRunner func(command, dir string, env []string) (string, error)
 
 // hookWorkQueryStores is the whole fan-out `gc hook` queries, in probe order.
@@ -572,7 +574,9 @@ func bestStoreWithWork(command string, stores []hookStore, primary hookStore, ru
 // When the first store is the primary it runs alone, and the rest start only
 // once its answer has been asked for and the caller asks for the next one: a
 // session resuming its own in-progress work stops at that first answer, and
-// that hot path stays one query. The runner bounds how many legs run at once
+// that hot path stays one query. Any return after the fan-out has started waits
+// for every started leg (wait), so it costs the slowest of them, not just the
+// legs it read. The runner bounds how many legs run at once
 // (hookRigLegRunner, probe_concurrency); a runner without that bound runs every
 // remaining leg at once.
 type hookStoreLegs struct {

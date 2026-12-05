@@ -198,8 +198,15 @@ func TestHookRigLegRunnerBoundsLegsAtProbeConcurrency(t *testing.T) {
 		if _, _, err := bestStoreWithWork("q", stores, stores[0], hookRigLegRunner("/city", cfg, stores, inner)); err != nil {
 			t.Fatalf("probe_concurrency=%d: bestStoreWithWork = %v", limit, err)
 		}
-		if most != limit {
-			t.Fatalf("probe_concurrency=%d: at most %d legs ran at once, want %d", limit, most, limit)
+		// The bound is the claim: more legs than the limit at once is the
+		// failure. Fewer only means the sleeps happened not to overlap, which a
+		// heavily loaded host can do; that the legs do run together is
+		// TestBestStoreWithWorkRunsTheRigLegsTogether's claim.
+		if most > limit {
+			t.Fatalf("probe_concurrency=%d: %d legs ran at once, want at most %d", limit, most, limit)
+		}
+		if most < 1 {
+			t.Fatalf("probe_concurrency=%d: no leg ran", limit)
 		}
 	}
 }
