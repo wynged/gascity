@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,9 +73,12 @@ func TestAppendOneRigHookStoreSkipsUnknownInput(t *testing.T) {
 
 func TestBestStoreWithWorkReturnsTheOnlyStoreThatHasWork(t *testing.T) {
 	stores := []hookStore{{dir: "city"}, {dir: "riga"}, {dir: "rigb"}}
+	var mu sync.Mutex
 	var calls []string
 	run := func(_, dir string, _ []string) (string, error) {
+		mu.Lock()
 		calls = append(calls, dir)
+		mu.Unlock()
 		if dir == "riga" {
 			return `[{"id":"va-1"}]`, nil
 		}
@@ -89,9 +94,113 @@ func TestBestStoreWithWorkReturnsTheOnlyStoreThatHasWork(t *testing.T) {
 	if gotStore.dir != "riga" {
 		t.Fatalf("store.dir = %q, want riga", gotStore.dir)
 	}
-	// Every store is consulted: selection is a comparison, not a first hit.
-	if len(calls) != 3 || calls[0] != "city" || calls[1] != "riga" || calls[2] != "rigb" {
-		t.Fatalf("calls = %v, want [city riga rigb]", calls)
+	// Every store is consulted: selection is a comparison, not a first hit. The
+	// primary runs first and alone; the rig legs run together, in any order.
+	if len(calls) != 3 || calls[0] != "city" || !slices.Equal(slices.Sorted(slices.Values(calls[1:])), []string{"riga", "rigb"}) {
+		t.Fatalf("calls = %v, want city, then riga and rigb", calls)
+	}
+}
+
+// TestBestStoreWithWorkRunsTheRigLegsTogether: a city-scoped agent's fan-out
+// reads every rig store, and each leg is several bd round-trips. Run one after
+// another, nine running rig stores took plain `gc hook` 3.5 minutes on an idle
+// host and kept `gc hook --claim` from reaching its claim window under load
+// (gs-jub). Every rig leg here waits until all three have started, so a
+// leg-by-leg read times out instead of answering. It runs through
+// hookRigLegRunner with no city config, the production wrapper at its default
+// bound.
+func TestBestStoreWithWorkRunsTheRigLegsTogether(t *testing.T) {
+	stores := []hookStore{{dir: "city"}, {dir: "riga", rig: "riga"}, {dir: "rigb", rig: "rigb"}, {dir: "rigc", rig: "rigc"}}
+	var mu sync.Mutex
+	started := 0
+	allStarted := make(chan struct{})
+	inner := func(_, dir string, _ []string) (string, error) {
+		if dir == "city" {
+			return `[]`, nil
+		}
+		mu.Lock()
+		started++
+		if started == 3 {
+			close(allStarted)
+		}
+		mu.Unlock()
+		select {
+		case <-allStarted:
+		case <-time.After(5 * time.Second):
+			return "", errors.New("the other rig legs never started: the legs ran one at a time")
+		}
+		if dir == "rigb" {
+			return `[{"id":"vb-1","priority":1}]`, nil
+		}
+		return `[]`, nil
+	}
+	out, gotStore, err := bestStoreWithWork("q", stores, stores[0], hookRigLegRunner("/city", nil, stores, inner))
+	if err != nil {
+		t.Fatalf("bestStoreWithWork = %v, want rigb's work", err)
+	}
+	if gotStore.dir != "rigb" || !strings.Contains(out, "vb-1") {
+		t.Fatalf("bestStoreWithWork = (%q, %q), want rigb's work", out, gotStore.dir)
+	}
+}
+
+// TestBestStoreWithWorkWeighsLegsInStoreOrder: the legs finish in any order,
+// and the answer is the one a leg-by-leg read gives. Both rig legs answer with
+// work that cannot be ranked, so the first hit IN STORE ORDER wins, and riga
+// answers only after rigb has returned.
+func TestBestStoreWithWorkWeighsLegsInStoreOrder(t *testing.T) {
+	stores := []hookStore{{dir: "city"}, {dir: "riga"}, {dir: "rigb"}}
+	rigbReturned := make(chan struct{})
+	run := func(_, dir string, _ []string) (string, error) {
+		switch dir {
+		case "riga":
+			select {
+			case <-rigbReturned:
+			case <-time.After(5 * time.Second):
+				return "", errors.New("rigb never ran beside riga")
+			}
+			return "va-1 a plain-text row", nil
+		case "rigb":
+			defer close(rigbReturned)
+			return "vb-1 a plain-text row", nil
+		}
+		return `[]`, nil
+	}
+	out, gotStore, err := bestStoreWithWork("q", stores, stores[0], run)
+	if err != nil {
+		t.Fatalf("bestStoreWithWork = %v", err)
+	}
+	if gotStore.dir != "riga" || !strings.HasPrefix(out, "va-1") {
+		t.Fatalf("bestStoreWithWork = (%q, %q), want riga: it is first in store order, though it answered last", out, gotStore.dir)
+	}
+}
+
+// TestHookRigLegRunnerBoundsLegsAtProbeConcurrency: the fan-out runs no more
+// legs at once than the city's probe_concurrency, so a city whose rigs share one
+// serialized Dolt server can set it to 1 and read leg by leg.
+func TestHookRigLegRunnerBoundsLegsAtProbeConcurrency(t *testing.T) {
+	for _, limit := range []int{1, 2} {
+		cfg := &config.City{}
+		cfg.Daemon.ProbeConcurrency = &limit
+		stores := []hookStore{{dir: "city"}, {dir: "riga", rig: "riga"}, {dir: "rigb", rig: "rigb"}, {dir: "rigc", rig: "rigc"}, {dir: "rigd", rig: "rigd"}}
+		var mu sync.Mutex
+		running, most := 0, 0
+		inner := func(_, _ string, _ []string) (string, error) {
+			mu.Lock()
+			running++
+			most = max(most, running)
+			mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+			mu.Lock()
+			running--
+			mu.Unlock()
+			return `[]`, nil
+		}
+		if _, _, err := bestStoreWithWork("q", stores, stores[0], hookRigLegRunner("/city", cfg, stores, inner)); err != nil {
+			t.Fatalf("probe_concurrency=%d: bestStoreWithWork = %v", limit, err)
+		}
+		if most != limit {
+			t.Fatalf("probe_concurrency=%d: at most %d legs ran at once, want %d", limit, most, limit)
+		}
 	}
 }
 

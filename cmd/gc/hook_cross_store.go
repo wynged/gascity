@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -350,7 +351,8 @@ func rigScopedHookRig(cfg *config.City, agentIdentity string) string {
 // candidate across every federated store, not merely the first store that has
 // anything (applying the same normalize + unready-filter that doHook uses, so a
 // store with only deferred/blocked rows is not a hit). run is injectable for
-// tests.
+// tests. The legs run concurrently (hookStoreLegs) and their answers are weighed
+// in store order, so the selection is the one a leg-by-leg read would make.
 //
 // Why ranking rather than first-hit: the store list puts a city-scoped agent's
 // OWN store ahead of the federated rig stores, so returning the first hit meant
@@ -472,9 +474,11 @@ func bestStoreWithWork(command string, stores []hookStore, primary hookStore, ru
 	federationPinnedToPrimary := hookFederationPinnedToPrimary(stores, primary)
 	federatedPrimaryFailed := false
 
+	legs := newHookStoreLegs(command, stores, primary, run)
+	defer legs.wait()
 	now := time.Now()
-	for _, st := range stores {
-		out, err := run(hookStoreCommand(st, command), st.dir, st.env)
+	for i, st := range stores {
+		out, err := legs.result(i)
 		if err != nil {
 			if sameHookStore(st, primary) {
 				ownStoreOut, ownStoreErr = out, err
@@ -553,6 +557,92 @@ func bestStoreWithWork(command string, stores []hookStore, primary hookStore, ru
 	return lastOut, hookStore{}, nil
 }
 
+// hookStoreLegs runs one work query against every store of a fan-out and hands
+// the answers back in store order, so bestStoreWithWork weighs them exactly as
+// it would have read them one by one.
+//
+// The legs used to run one after another, so a city-scoped agent's read cost
+// the sum of every rig's leg: about 7s a leg on an idle host and 25-47s under
+// load, which on a city with nine running rig stores took plain `gc hook` 3.5
+// minutes and kept `gc hook --claim` from ever reaching its claim window. Each
+// leg is still bounded by hookWorkQueryTimeout on its own, so the whole read was
+// bounded by that times the number of legs. Run together, the read costs about
+// its slowest leg.
+//
+// When the first store is the primary it runs alone, and the rest start only
+// once its answer has been asked for and the caller asks for the next one: a
+// session resuming its own in-progress work stops at that first answer, and
+// that hot path stays one query. The runner bounds how many legs run at once
+// (hookRigLegRunner, probe_concurrency); a runner without that bound runs every
+// remaining leg at once.
+type hookStoreLegs struct {
+	command    string
+	stores     []hookStore
+	run        hookStoreRunner
+	firstAlone bool
+	fanned     bool
+	results    []hookStoreLegResult
+	done       []chan struct{}
+	wg         sync.WaitGroup
+}
+
+// hookStoreLegResult is one leg's answer: the work query's stdout and error.
+type hookStoreLegResult struct {
+	out string
+	err error
+}
+
+// newHookStoreLegs prepares the legs of one fan-out read. Nothing runs until
+// result is called.
+func newHookStoreLegs(command string, stores []hookStore, primary hookStore, run hookStoreRunner) *hookStoreLegs {
+	done := make([]chan struct{}, len(stores))
+	for i := range done {
+		done[i] = make(chan struct{})
+	}
+	return &hookStoreLegs{
+		command:    command,
+		stores:     stores,
+		run:        run,
+		firstAlone: len(stores) > 0 && sameHookStore(stores[0], primary),
+		results:    make([]hookStoreLegResult, len(stores)),
+		done:       done,
+	}
+}
+
+// result returns leg i's answer, waiting for it if it is still running. The
+// caller asks for the legs in store order, each once.
+func (l *hookStoreLegs) result(i int) (string, error) {
+	if i == 0 && l.firstAlone {
+		st := l.stores[0]
+		return l.run(hookStoreCommand(st, l.command), st.dir, st.env)
+	}
+	if !l.fanned {
+		l.fanned = true
+		from := 0
+		if l.firstAlone {
+			from = 1
+		}
+		for j := from; j < len(l.stores); j++ {
+			l.wg.Add(1)
+			go func(j int) {
+				defer l.wg.Done()
+				defer close(l.done[j])
+				st := l.stores[j]
+				out, err := l.run(hookStoreCommand(st, l.command), st.dir, st.env)
+				l.results[j] = hookStoreLegResult{out: out, err: err}
+			}(j)
+		}
+	}
+	<-l.done[i]
+	return l.results[i].out, l.results[i].err
+}
+
+// wait blocks until every leg that was started has returned, so a caller that
+// stops early leaves no work query running behind it.
+func (l *hookStoreLegs) wait() {
+	l.wg.Wait()
+}
+
 // errHookRigRuntimeUnavailable marks a failed read of a secondary rig leg whose
 // store resolves to a managed Dolt runtime that is not running
 // (hookRigLegRunner). bestStoreWithWork reports such a read without letting it
@@ -581,14 +671,27 @@ var hookRigRuntimeUnavailable = func(cityPath string, cfg *config.City, rig stri
 // failed, and once per rig per invocation, since the claim loop reads its
 // stores more than once. The first store is the agent's own and is never
 // marked: its failure is this session's read failing, whatever the cause.
+//
+// The fan-out runs its legs concurrently (hookStoreLegs), and this runner bounds
+// how many run at once by the city's probe_concurrency, the bound the
+// controller's own bd probes keep: a city whose rigs share one serialized Dolt
+// server can set it to 1 and get the one-leg-at-a-time read back.
 func hookRigLegRunner(cityPath string, cfg *config.City, stores []hookStore, run hookStoreRunner) hookStoreRunner {
 	if len(stores) < 2 {
 		return run
 	}
+	limit := config.DefaultProbeConcurrency
+	if cfg != nil {
+		limit = cfg.Daemon.ProbeConcurrencyOrDefault()
+	}
+	slots := make(chan struct{}, limit)
 	secondary := stores[1:]
+	var mu sync.Mutex
 	down := make(map[string]bool, len(secondary))
 	return func(command, dir string, env []string) (string, error) {
+		slots <- struct{}{}
 		out, err := run(command, dir, env)
+		<-slots
 		if err == nil {
 			return out, nil
 		}
@@ -596,11 +699,15 @@ func hookRigLegRunner(cityPath string, cfg *config.City, stores []hookStore, run
 		if rig == "" {
 			return out, err
 		}
+		// The probe runs under the lock: legs fail concurrently, and a rig is
+		// still asked once.
+		mu.Lock()
 		unavailable, asked := down[rig]
 		if !asked {
 			unavailable = hookRigRuntimeUnavailable(cityPath, cfg, rig)
 			down[rig] = unavailable
 		}
+		mu.Unlock()
 		if !unavailable {
 			return out, err
 		}
