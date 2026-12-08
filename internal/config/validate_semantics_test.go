@@ -1,8 +1,11 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gastownhall/gascity/internal/fsys"
 )
 
 func TestValidateSemanticsNoWarnings(t *testing.T) {
@@ -194,6 +197,78 @@ func TestValidateSemanticsMultipleIssues(t *testing.T) {
 	if len(warnings) != 4 {
 		t.Fatalf("expected 4 warnings, got %d: %v", len(warnings), warnings)
 	}
+}
+
+// A namepool agent starts at most one session per name, so a
+// max_active_sessions above the name count is capacity that never starts.
+func TestValidateSemanticsNamepoolSmallerThanMaxActiveSessions(t *testing.T) {
+	cfg := &City{
+		Agents: []Agent{{
+			Name:              "ant",
+			Dir:               "rig",
+			StartCommand:      "true",
+			MaxActiveSessions: ptrInt(5),
+			Namepool:          "agents/ant/namepool.txt",
+			NamepoolNames:     []string{"ant-1", "ant-2", "ant-3"},
+		}},
+	}
+	warnings := ValidateSemantics(cfg, "city.toml")
+	if len(warnings) != 1 {
+		t.Fatalf("expected 1 warning, got %d: %v", len(warnings), warnings)
+	}
+	for _, want := range []string{`"rig/ant"`, "max_active_sessions 5", "3 names", "agents/ant/namepool.txt", "at most 3"} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("warning %q does not contain %q", warnings[0], want)
+		}
+	}
+}
+
+func TestValidateSemanticsNamepoolCoveringMaxActiveSessions(t *testing.T) {
+	names := []string{"a-1", "a-2", "a-3"}
+	for _, tc := range []struct {
+		desc  string
+		agent Agent
+	}{
+		{"max equals names", Agent{Name: "a", StartCommand: "true", MaxActiveSessions: ptrInt(3), Namepool: "n.txt", NamepoolNames: names}},
+		{"max below names", Agent{Name: "a", StartCommand: "true", MaxActiveSessions: ptrInt(2), Namepool: "n.txt", NamepoolNames: names}},
+		{"max unset", Agent{Name: "a", StartCommand: "true", Namepool: "n.txt", NamepoolNames: names}},
+		{"no namepool", Agent{Name: "a", StartCommand: "true", MaxActiveSessions: ptrInt(5)}},
+		{"namepool file unreadable", Agent{Name: "a", StartCommand: "true", MaxActiveSessions: ptrInt(5), Namepool: "missing.txt"}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := &City{Agents: []Agent{tc.agent}}
+			if warnings := ValidateSemantics(cfg, "city.toml"); len(warnings) != 0 {
+				t.Errorf("expected no warnings, got: %v", warnings)
+			}
+		})
+	}
+}
+
+// The load path validates semantics with the namepool files already read,
+// so the capacity warning reaches gc config show and the controller's load.
+func TestLoadWithIncludesWarnsNamepoolSmallerThanMaxActiveSessions(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, dir, "names.txt", "worker-1\nworker-2\n")
+	writeTestFile(t, dir, "city.toml", `
+[workspace]
+name = "test"
+
+[[agent]]
+name = "worker"
+start_command = "true"
+max_active_sessions = 4
+namepool = "names.txt"
+`)
+	_, prov, err := LoadWithIncludes(fsys.OSFS{}, filepath.Join(dir, "city.toml"))
+	if err != nil {
+		t.Fatalf("LoadWithIncludes: %v", err)
+	}
+	for _, w := range prov.Warnings {
+		if strings.Contains(w, "max_active_sessions 4 exceeds the 2 names") {
+			return
+		}
+	}
+	t.Fatalf("no namepool capacity warning in %v", prov.Warnings)
 }
 
 func TestValidateSemanticsIncludesSource(t *testing.T) {
