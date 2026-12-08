@@ -168,7 +168,7 @@
         },
         "namepool": {
           "type": "string",
-          "description": "Namepool is the path to a plain text file with one name per line.\nWhen set, sessions use names from the file as display aliases."
+          "description": "Namepool is the path to a plain text file with one name per line.\nWhen set, sessions use names from the file as display aliases, and a\npool starts at most one session per name, whatever\nmax_active_sessions allows."
         },
         "work_query": {
           "type": "string",

@@ -76,6 +76,8 @@ func ValidateSemantics(cfg *City, source string) []string {
 		}
 	}
 
+	warnings = append(warnings, NamepoolCapacityWarnings(cfg, source)...)
+
 	// Check overlapping idle lifecycle controls.
 	for _, a := range cfg.Agents {
 		if a.IdleTimeout != "" && a.SleepAfterIdle != "" {
@@ -151,5 +153,26 @@ func ValidateSemantics(cfg *City, source string) []string {
 		}
 	}
 
+	return warnings
+}
+
+// NamepoolCapacityWarnings warns for each agent whose max_active_sessions
+// exceeds the names in its namepool. A pool with a namepool starts one
+// concrete session per name, so scheduling accepts capacity above the name
+// count and the controller then never starts it. It reads the loaded
+// NamepoolNames: an agent whose namepool file is unread has none and gets no
+// warning.
+func NamepoolCapacityWarnings(cfg *City, source string) []string {
+	var warnings []string
+	for _, a := range cfg.Agents {
+		names := len(a.NamepoolNames)
+		maxSessions := a.EffectiveMaxActiveSessions()
+		if names == 0 || maxSessions == nil || *maxSessions <= names {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"%s: agent %q: max_active_sessions %d exceeds the %d names in namepool %q; at most %d sessions start (add names to the namepool to raise it)",
+			source, a.QualifiedName(), *maxSessions, names, a.Namepool, names))
+	}
 	return warnings
 }
