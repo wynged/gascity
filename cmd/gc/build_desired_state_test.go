@@ -5700,6 +5700,11 @@ func TestBuildDesiredState_DoesNotCreateWhenConcreteNamepoolIdentityHeld(t *test
 	if !strings.Contains(stderr.String(), "no free concrete slot") {
 		t.Fatalf("stderr %q does not report concrete-slot exhaustion", stderr.String())
 	}
+	// The namepool, not max_active_sessions, is the binding bound here; the
+	// skip line says so, or the operator raises a cap that changes nothing.
+	if !strings.Contains(stderr.String(), "all 1 namepool names in use; max_active_sessions 3") {
+		t.Fatalf("stderr %q does not name the namepool as the slot bound", stderr.String())
+	}
 }
 
 func TestSelectOrCreatePoolSessionBead_SerializesAliasCheckAndCreate(t *testing.T) {

@@ -5915,7 +5915,7 @@ func claimFreshPoolSlotInfo(bp *agentBuildParams, cfgAgent *config.Agent, usedSl
 			if slot, ok := bp.realizeMemo.claimFreshSlot(held, usedSlots, upper, unlimited); ok {
 				return slot, nil
 			}
-			return 0, fmt.Errorf("%w: pool template %q has %w", errPoolSessionNameUnavailable, cfgAgent.QualifiedName(), errPoolSessionNoFreeSlot)
+			return 0, noFreePoolSlotError(cfgAgent, upper)
 		}
 	}
 	occupied := make(map[int]bool, len(usedSlots))
@@ -5947,7 +5947,22 @@ func claimFreshPoolSlotInfo(bp *agentBuildParams, cfgAgent *config.Agent, usedSl
 		usedSlots[slot] = true
 		return slot, nil
 	}
-	return 0, fmt.Errorf("%w: pool template %q has %w", errPoolSessionNameUnavailable, cfgAgent.QualifiedName(), errPoolSessionNoFreeSlot)
+	return 0, noFreePoolSlotError(cfgAgent, upper)
+}
+
+// noFreePoolSlotError reports that every slot up to upper is taken. When the
+// namepool's name count, not max_active_sessions, set upper, it says so:
+// raising the cap alone starts nothing more.
+func noFreePoolSlotError(cfgAgent *config.Agent, upper int) error {
+	names := len(cfgAgent.NamepoolNames)
+	if maxSessions := cfgAgent.EffectiveMaxActiveSessions(); names > 0 && upper == names && (maxSessions == nil || *maxSessions < 0 || *maxSessions > names) {
+		limit := "unlimited"
+		if maxSessions != nil && *maxSessions >= 0 {
+			limit = strconv.Itoa(*maxSessions)
+		}
+		return fmt.Errorf("%w: pool template %q has %w (all %d namepool names in use; max_active_sessions %s)", errPoolSessionNameUnavailable, cfgAgent.QualifiedName(), errPoolSessionNoFreeSlot, names, limit)
+	}
+	return fmt.Errorf("%w: pool template %q has %w", errPoolSessionNameUnavailable, cfgAgent.QualifiedName(), errPoolSessionNoFreeSlot)
 }
 
 func poolTriggerMetadata(bp *agentBuildParams, cfgAgent *config.Agent, qualifiedName string, request SessionRequest) (map[string]string, error) {

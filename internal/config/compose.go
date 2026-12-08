@@ -779,6 +779,9 @@ func LoadWithIncludesOptions(fs fsys.FS, path string, opts LoadOptions, extraInc
 
 	// Load namepool files for pool agents.
 	loadNamepools(fs, root, cityRoot)
+	// ValidateSemantics ran before the names were read, so its namepool
+	// check found nothing to compare; run it now that they are.
+	prov.Warnings = append(prov.Warnings, NamepoolCapacityWarnings(root, path)...)
 
 	// v0.15.1: emit a one-time deprecation warning if the loaded config
 	// still populates the v0.15.0 attachment-list tombstone fields. The

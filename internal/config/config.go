@@ -3855,7 +3855,9 @@ type Agent struct {
 	// command.
 	OnDeath string `toml:"on_death,omitempty"`
 	// Namepool is the path to a plain text file with one name per line.
-	// When set, sessions use names from the file as display aliases.
+	// When set, sessions use names from the file as display aliases, and a
+	// pool starts at most one session per name, whatever
+	// max_active_sessions allows.
 	Namepool string `toml:"namepool,omitempty"`
 	// NamepoolNames holds names loaded from the Namepool file at config load
 	// time. Not serialized to TOML.
