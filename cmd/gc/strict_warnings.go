@@ -21,6 +21,7 @@ func strictWarningIsNonFatal(warning string) bool {
 		config.IsLegacyWorkspaceFieldWarning(warning) ||
 		config.IsIdleSleepMaskedByIdleTimeoutWarning(warning) ||
 		config.IsAlwaysFreshWakeModeWarning(warning) ||
+		config.IsNamepoolCapacityWarning(warning) ||
 		config.IsRetiredKeyWarning(warning) ||
 		config.IsSessionReconcilerAliasWarning(warning) ||
 		config.IsSessionSetupTimeoutAdvisory(warning)

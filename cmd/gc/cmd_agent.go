@@ -199,6 +199,9 @@ func isNonFatalLoadConfigWarning(warning string) bool {
 	if config.IsAlwaysFreshWakeModeWarning(warning) {
 		return true
 	}
+	if config.IsNamepoolCapacityWarning(warning) {
+		return true
+	}
 	if config.IsLegacyWorkspaceFieldWarning(warning) {
 		return true
 	}

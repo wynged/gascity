@@ -111,6 +111,41 @@ func TestSplitStrictConfigWarnings_LegacyWorkspaceFieldWarningsAreNonFatal(t *te
 	}
 }
 
+// TestNamepoolCapacityWarningIsNonFatalAndEmitted keeps the namepool capacity
+// advisory a warning: the config runs as written (the pool starts one session
+// per name), so strict mode, on by default for gc start and controller reload,
+// must not refuse it, and the operator must still see it. Fatal here, a city
+// with max_active_sessions above its namepool could not start or reload at all.
+// The text comes from the producer so a reworded warning cannot slip past.
+func TestNamepoolCapacityWarningIsNonFatalAndEmitted(t *testing.T) {
+	warnings := config.NamepoolCapacityWarnings(&config.City{
+		Agents: []config.Agent{{
+			Name:              "ant",
+			Dir:               "rig",
+			MaxActiveSessions: intPtr(5),
+			Namepool:          "namepool.txt",
+			NamepoolNames:     []string{"ant-1", "ant-2", "ant-3"},
+		}},
+	}, "city.toml")
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want exactly the namepool capacity advisory", warnings)
+	}
+	w := warnings[0]
+	if !config.IsNamepoolCapacityWarning(w) {
+		t.Fatalf("namepool capacity warning not recognized by its own classifier: %q", w)
+	}
+	fatal, nonFatal := splitStrictConfigWarnings([]string{w})
+	if len(fatal) != 0 || len(nonFatal) != 1 {
+		t.Errorf("strict split: fatal=%v nonFatal=%v, want the namepool capacity warning non-fatal", fatal, nonFatal)
+	}
+	if fatal := strictFatalLoadConfigWarnings([]string{w}); len(fatal) != 0 {
+		t.Errorf("strictFatalLoadConfigWarnings = %v, want none", fatal)
+	}
+	if !shouldEmitLoadCityConfigWarning(w) {
+		t.Error("a namepool capacity warning must be emitted to the operator, not swallowed")
+	}
+}
+
 func TestSplitStrictConfigWarnings_IdleSleepMaskingWarningIsNonFatal(t *testing.T) {
 	fatal, nonFatal := splitStrictConfigWarnings([]string{
 		`city.toml: agent "repo/refinery": idle_timeout and sleep_after_idle are both set; idle_timeout takes precedence and sleep_after_idle only applies when the session survives the idle_timeout check`,
