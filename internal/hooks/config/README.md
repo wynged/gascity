@@ -51,9 +51,14 @@ Some providers fold both injection commands into a single hook entry;
 others split them. The exact wiring lives in the per-provider config —
 this README only documents the event vocabulary, not the command shape.
 
-Antigravity currently exposes `PreInvocation` for before-model-call
-injection. Gas City wires prime, nudge-drain, and mail-check through
-separate named `PreInvocation` hooks in `.agents/hooks.json`; no
+Antigravity fires `PreInvocation` before every model call of a turn,
+numbering the calls from zero in the payload's `invocationNum`. Gas City
+wires prime, nudge-drain, and mail-check through separate named
+`PreInvocation` hooks in `.agents/hooks.json`, and each command hands the
+payload to gc only when `invocationNum` is 0 (or absent), so they run once
+per turn, like a prompt-submit hook, rather than once per model call (each
+run opens the city store). Antigravity's own `SessionStart` is not used:
+it does not fire when gc resumes a conversation with `--conversation`. No
 pre-compaction hook is installed because Antigravity does not expose one.
 
 ## Adding a new provider hook
