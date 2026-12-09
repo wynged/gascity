@@ -174,6 +174,15 @@ func questionTmux(pane string) (*Tmux, *paneExecutor) {
 //     Claude Code 2.1.340 captures (Haiku 5.5, unnamed session, 160x45 tmux
 //     pane, working directory renamed) of a two-question page and a
 //     one-question page, whose short question draws no "│" rows.
+//   - question-single-2.1.341.txt: a live Claude Code 2.1.341 capture (80x24
+//     tmux pane, named session, conversation prose and the name rule
+//     replaced) of a one-question page. 2.1.341 lowercases the footer's keys:
+//     "↑/↓ to navigate · enter to select · esc to cancel".
+//   - question-long-2.1.341.txt: a live Claude Code 2.1.341 capture (126
+//     columns, named session) of a one-question page whose long question is
+//     drawn as "│" rows and whose options carry two-row descriptions. The
+//     question, options and conversation prose are replaced; the layout,
+//     footer and rules are the capture's.
 func TestParseQuestionDialog_Fixtures(t *testing.T) {
 	cases := []struct {
 		fixture string
@@ -297,6 +306,22 @@ func TestParseQuestionDialog_Fixtures(t *testing.T) {
 			wantChoices:  []string{"Red", "Blue", "Type something else"},
 			wantFocused:  "Red",
 			wantHeader:   "Ask · Color",
+		},
+		{
+			fixture:      "question-single-2.1.341.txt",
+			wantQuestion: "Which color do you prefer?",
+			wantChoices:  []string{"Red", "Blue", "Type something else"},
+			wantFocused:  "Red",
+			wantHeader:   "Ask · Drill",
+		},
+		{
+			fixture: "question-long-2.1.341.txt",
+			wantQuestion: "The cache holds at most 25 entries and evicts the oldest when a 26th arrives. At 21:39 today it held 26 for one reading," +
+				" not sustained. With the new importer adding up to 8 entries at once, a busy evening can sit above 25 and evict entries" +
+				" that are still hot. Raise the limit?",
+			wantChoices: []string{"Raise to 30 (Recommended)", "Leave at 25", "Type something else"},
+			wantFocused: "Raise to 30 (Recommended)",
+			wantHeader:  "Ask · Cache size",
 		},
 	}
 	for _, tc := range cases {
@@ -464,6 +489,51 @@ func TestAskUserQuestion2_1_340PageIsPendingAndRefusesNudges(t *testing.T) {
 		t.Fatalf("NudgeSession = %v, want runtime.ErrPendingInteraction", err)
 	}
 	requireNoKeys(t, ex.calls, false)
+}
+
+// Claude Code 2.1.341 lowercases the footer's keys ("enter to select · esc
+// to cancel"). Its open menu is still a pending question, and a nudge types
+// nothing into it.
+func TestAskUserQuestion2_1_341PageIsPendingAndRefusesNudges(t *testing.T) {
+	pane := strings.Join(readQuestionFixture(t, "question-single-2.1.341.txt"), "\n")
+	tm, _ := questionTmux(pane)
+	pending, err := (&Provider{tm: tm}).Pending("auq")
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	if pending == nil || pending.Kind != "question" {
+		t.Fatalf("Pending = %+v, want the open question", pending)
+	}
+	wantOptions := []string{"Red", "Blue"}
+	if !slices.Equal(pending.Options, wantOptions) {
+		t.Errorf("Options = %q, want %q (no free-text row)", pending.Options, wantOptions)
+	}
+
+	ex := &paneExecutor{pane: pane, inMode: "0"}
+	err = (&Tmux{cfg: DefaultConfig(), exec: ex}).NudgeSession("auq", "deferred reminder: you have mail")
+	if !errors.Is(err, runtime.ErrPendingInteraction) {
+		t.Fatalf("NudgeSession = %v, want runtime.ErrPendingInteraction", err)
+	}
+	requireNoKeys(t, ex.calls, false)
+}
+
+// The review page's text matches in either case, as the select footer's
+// keys do since Claude Code 2.1.341 lowercased them.
+func TestParseReviewPageIgnoresCase(t *testing.T) {
+	lines := readQuestionFixture(t, "review-page-ga-ngrme8.txt")
+	for i, line := range lines {
+		lines[i] = strings.ToLower(line)
+	}
+	q := parseQuestionDialog(lines)
+	if q == nil {
+		t.Fatal("parseQuestionDialog = nil; want the lowercased review page")
+	}
+	if want := []string{"Submit answers", "Cancel"}; !slices.Equal(q.Choices, want) {
+		t.Errorf("Choices = %q, want %q", q.Choices, want)
+	}
+	if q.Focused != "Submit answers" {
+		t.Errorf("Focused = %q, want %q", q.Focused, "Submit answers")
+	}
 }
 
 // A dialog answered long ago must not hold every later nudge.
