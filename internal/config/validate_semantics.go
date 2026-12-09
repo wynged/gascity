@@ -156,6 +156,16 @@ func ValidateSemantics(cfg *City, source string) []string {
 	return warnings
 }
 
+const namepoolCapacityWarningFragment = " names in namepool "
+
+// IsNamepoolCapacityWarning reports whether warning is the advisory
+// NamepoolCapacityWarnings emits. The config runs as written, so strict mode
+// treats it as non-fatal.
+func IsNamepoolCapacityWarning(warning string) bool {
+	return strings.Contains(warning, namepoolCapacityWarningFragment) &&
+		strings.Contains(warning, "max_active_sessions ")
+}
+
 // NamepoolCapacityWarnings warns for each agent whose max_active_sessions
 // exceeds the names in its namepool. A pool with a namepool starts one
 // concrete session per name, so scheduling accepts capacity above the name
@@ -171,8 +181,8 @@ func NamepoolCapacityWarnings(cfg *City, source string) []string {
 			continue
 		}
 		warnings = append(warnings, fmt.Sprintf(
-			"%s: agent %q: max_active_sessions %d exceeds the %d names in namepool %q; at most %d sessions start (add names to the namepool to raise it)",
-			source, a.QualifiedName(), *maxSessions, names, a.Namepool, names))
+			"%s: agent %q: max_active_sessions %d exceeds the %d%s%q; at most %d sessions start (add names to the namepool to raise it)",
+			source, a.QualifiedName(), *maxSessions, names, namepoolCapacityWarningFragment, a.Namepool, names))
 	}
 	return warnings
 }
