@@ -28,6 +28,11 @@ import (
 //	 5. Chat about this
 //	Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 //
+// Claude Code 2.1.340 indents the page, draws its tab row without chips
+// ("Ask · Color", "Ask  Color   Size   Submit") and leads the footer with
+// hints ("↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to
+// cancel"); testdata/claude-question/question-*-2.1.340*.txt.
+//
 // The live dialog is keyed by its select footer alone, as the pane's
 // bottom-most block: focus in the "Type something." row draws no ❯ cursor,
 // an answered question's chip reads ☒ instead of ☐, and neither the header
@@ -70,7 +75,9 @@ import (
 var (
 	// askUserQuestionFooterRe matches the select footer on its trimmed row, or
 	// on the single-spaced join of the rows a narrow pane wrapped it across.
-	askUserQuestionFooterRe = regexp.MustCompile(`^Enter to select\b.*\bEsc to cancel$`)
+	// Claude Code 2.1.340 leads it with navigation hints ("↑/↓ to navigate ·
+	// ←/→ to switch · Enter to select · Esc to cancel"), each closed by " · ".
+	askUserQuestionFooterRe = regexp.MustCompile(`^(?:[^·]*\S\s+·\s+)*Enter to select\b.*\bEsc to cancel$`)
 
 	// askUserQuestionHeaderRe matches the tab-chip header row. A
 	// multi-question dialog leads it with the tab arrow ("← ☐ Approach …
@@ -91,6 +98,10 @@ var (
 	// dialog in a named session, carrying the session's name
 	// ("──────── project ─").
 	askUserQuestionNameRuleRe = regexp.MustCompile(`^─{2,}\s+\S.*\s─+$`)
+
+	// askUserQuestionRuleRe matches a plain rule row: the one Claude Code
+	// draws across the pane above the dialog.
+	askUserQuestionRuleRe = regexp.MustCompile(`^─{2,}$`)
 )
 
 // askUserQuestionPreviewHint is the hint the select footer carries when the
@@ -186,15 +197,15 @@ func parseQuestionPage(lines []string) *parsedQuestion {
 			break
 		}
 	}
-	// Without a header row the dialog's own rows are the non-blank block the
-	// footer caps; with one they sit between it and the footer.
+	// With a chip header row the dialog's own rows sit between it and the
+	// footer; without one, between the rule drawn above the dialog and the
+	// footer.
 	top := footer
 	if header >= 0 {
 		top = header + 1
 	} else {
-		for top > 0 && strings.TrimSpace(block[top-1]) != "" && footer-(top-1) <= questionDialogMaxRows {
-			top--
-		}
+		top = questionDialogTop(block, footer)
+		q.Header, top = questionTabRow(block[:footer], top)
 	}
 	var question []string
 	for _, line := range block[top:footer] {
@@ -226,6 +237,44 @@ func parseQuestionPage(lines []string) *parsedQuestion {
 	return q
 }
 
+// questionDialogTop returns the index of the first row of the dialog whose
+// footer is block[footer], when no chip header row marks its top: the row
+// below the nearest plain rule above the footer, blank rows included, as
+// Claude Code 2.1.340 spaces its page. With no rule within
+// questionDialogMaxRows it falls back to the non-blank block the footer caps.
+func questionDialogTop(block []string, footer int) int {
+	for i := footer - 1; i >= 0 && footer-i <= questionDialogMaxRows; i-- {
+		if askUserQuestionRuleRe.MatchString(strings.TrimSpace(block[i])) {
+			return i + 1
+		}
+	}
+	top := footer
+	for top > 0 && strings.TrimSpace(block[top-1]) != "" && footer-(top-1) <= questionDialogMaxRows {
+		top--
+	}
+	return top
+}
+
+// questionTabRow returns the chipless tab row Claude Code 2.1.340 draws at
+// the top of a page ("Ask · Color", or "Ask  Color   Size   Submit" for
+// several questions), trimmed, and the index of the row after it; or "" and
+// top when the page has none. The tab row is the page's first non-blank row
+// from top, when a blank row follows it and it is no option. Display only.
+func questionTabRow(dialog []string, top int) (string, int) {
+	first := top
+	for first < len(dialog) && strings.TrimSpace(dialog[first]) == "" {
+		first++
+	}
+	if first+1 >= len(dialog) || strings.TrimSpace(dialog[first+1]) != "" {
+		return "", top
+	}
+	row := strings.TrimSpace(dialog[first])
+	if askUserQuestionOptionRe.MatchString(row) {
+		return "", top
+	}
+	return row, first + 1
+}
+
 // questionFooterRow returns the index in block, which ends in a non-blank
 // row, of the row the select footer starts on, or -1. The footer must own the
 // pane's bottom: its rows are block's last ones, so a footer with a composer
@@ -239,9 +288,6 @@ func questionFooterRow(block []string) int {
 	// Bottom-most candidate first: the footer's own row, then any row it
 	// wrapped onto above it.
 	for start := len(block) - 1; start >= top; start-- {
-		if !strings.HasPrefix(strings.TrimSpace(block[start]), "Enter to select") {
-			continue
-		}
 		if askUserQuestionFooterRe.MatchString(joinTrimmedRows(block[start:])) {
 			return start
 		}
@@ -389,8 +435,9 @@ const QuestionSelectAction = "select"
 // nothing: they open a free-text field or a chat in the terminal, so
 // Respond does not pick them and Pending does not offer them.
 var questionMetaChoices = map[string]bool{
-	"Type something.": true,
-	"Chat about this": true,
+	"Type something.":     true,
+	"Type something else": true,
+	"Chat about this":     true,
 }
 
 // answerChoices are the labels of the options Respond may pick, in pane
