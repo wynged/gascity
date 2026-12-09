@@ -115,9 +115,9 @@ const (
 // in their process, Task subagents and session-less generate calls as well as
 // the agent's own, under the agent's environment, so a delivery there could be
 // recorded into a prompt the agent's conversation never sees. Antigravity
-// drains before every model call of a turn (PreInvocation) into an ephemeral
-// message that later calls drop, so a delivery there could be recorded after
-// one call saw it mid-turn. Their notices wait for the lane host.
+// drains before the first model call of each turn (PreInvocation with
+// invocationNum 0) into an ephemeral message that later calls drop, so a
+// delivery there could be recorded after one call saw it. Their notices wait for the lane host.
 func hookLaneReachesModel(hookFormat, provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(hookFormat)) {
 	case hookOutputFormatCodex, hookOutputFormatGemini:

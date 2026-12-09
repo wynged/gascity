@@ -39,9 +39,9 @@ func TestOverlayProviderHookCommandsAppendPathAndUseGCBinVar(t *testing.T) {
 
 	antigravityGot := extractAntigravityOverlayCommands(t)
 	antigravityWant := map[string]string{
-		"antigravity gascity-prime":       `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && GC_PROVIDER_SESSION_ID_REQUIRED=antigravity GC_PROVIDER_SESSION_ID="${ANTIGRAVITY_CONVERSATION_ID:-}" GC_MANAGED_SESSION_HOOK=1 GC_HOOK_EVENT_NAME=SessionStart "${GC_BIN:-gc}" prime --hook --hook-format antigravity`,
-		"antigravity gascity-nudge-drain": `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && "${GC_BIN:-gc}" hook run --timeout 15s --timeout-exit-code 0 -- nudge drain --inject --hook-format antigravity`,
-		"antigravity gascity-mail-check":  `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && "${GC_BIN:-gc}" hook run --timeout 15s --timeout-exit-code 0 -- mail check --inject --hook-format antigravity`,
+		"antigravity gascity-prime":       `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && gc_hook_input=$(cat); case "$gc_hook_input" in *'"invocationNum":'[1-9]*|*'"invocationNum": '[1-9]*) ;; *) printf '%s\n' "$gc_hook_input" | GC_PROVIDER_SESSION_ID_REQUIRED=antigravity GC_PROVIDER_SESSION_ID="${ANTIGRAVITY_CONVERSATION_ID:-}" GC_MANAGED_SESSION_HOOK=1 GC_HOOK_EVENT_NAME=SessionStart "${GC_BIN:-gc}" prime --hook --hook-format antigravity ;; esac`,
+		"antigravity gascity-nudge-drain": `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && gc_hook_input=$(cat); case "$gc_hook_input" in *'"invocationNum":'[1-9]*|*'"invocationNum": '[1-9]*) ;; *) printf '%s\n' "$gc_hook_input" | "${GC_BIN:-gc}" hook run --timeout 15s --timeout-exit-code 0 -- nudge drain --inject --hook-format antigravity ;; esac`,
+		"antigravity gascity-mail-check":  `export PATH="$PATH:$HOME/go/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" && gc_hook_input=$(cat); case "$gc_hook_input" in *'"invocationNum":'[1-9]*|*'"invocationNum": '[1-9]*) ;; *) printf '%s\n' "$gc_hook_input" | "${GC_BIN:-gc}" hook run --timeout 15s --timeout-exit-code 0 -- mail check --inject --hook-format antigravity ;; esac`,
 	}
 	assertOverlayCommands(t, antigravityGot, antigravityWant)
 }
