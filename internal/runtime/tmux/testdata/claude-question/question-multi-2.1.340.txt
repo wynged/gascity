@@ -1,0 +1,19 @@
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Review budget   Install timing   Submit
+
+  │ Your earlier answer to this one was lost (a queued notice landed in the menu), so I'm asking again. Should the review
+  │ budget be kept for cross-model reviews? Its job is reviewing work another model built: the pool workers' branches, and
+  │ soon the builders' branches too. This morning the builders and the reviewer spent it in three hours, so for the rest of
+  │ this week that work is reviewed by its own model and then by the second account.
+  ❯ 1. Keep it for reviews (Recommended)
+       Set the builder and reviewer switches so they never spend the review budget. It then lasts the week for
+       cross-model reviews. Builders go to the first provider, then the second, and the reviewer goes straight to the
+       second provider, so a little more of its spend lands there.
+    2. Keep sharing it
+       No change. Builders and reviewers draw on it first come, first served. It will likely run out early each week,
+       after which that work is reviewed by its own model or by the second account.
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── mayor ─

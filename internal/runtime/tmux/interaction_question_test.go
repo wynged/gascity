@@ -165,6 +165,15 @@ func questionTmux(pane string) (*Tmux, *paneExecutor) {
 //     multiselect-submit.txt there), less the blank rows below the footer:
 //     the page as it opens, and after Cheese was ticked and the cursor moved
 //     to the unnumbered Submit row.
+//   - question-multi-2.1.340.txt: a live Claude Code 2.1.340 capture of a
+//     two-question page in a named session, taken where a queued notice was
+//     typed into it (city_hy, 2026-12-09), with the question's prose replaced.
+//     Its select footer is indented and led by navigation hints, its tab row
+//     draws no ☐/☒ chips, and the session's name rule sits under the footer.
+//   - question-multi-2.1.340-unnamed.txt, question-single-2.1.340.txt: live
+//     Claude Code 2.1.340 captures (Haiku 5.5, unnamed session, 160x45 tmux
+//     pane, working directory renamed) of a two-question page and a
+//     one-question page, whose short question draws no "│" rows.
 func TestParseQuestionDialog_Fixtures(t *testing.T) {
 	cases := []struct {
 		fixture string
@@ -173,6 +182,8 @@ func TestParseQuestionDialog_Fixtures(t *testing.T) {
 		wantQuestion string
 		wantChoices  []string
 		wantFocused  string
+		// wantHeader is checked only when set.
+		wantHeader string
 	}{
 		{
 			fixture:      "question-page-ga-ngrme8.txt",
@@ -263,6 +274,30 @@ func TestParseQuestionDialog_Fixtures(t *testing.T) {
 			wantQuestion: "Which toppings?",
 			wantChoices:  []string{"Cheese", "Olives", "Basil", "Type something", "Chat about this"},
 		},
+		{
+			fixture: "question-multi-2.1.340.txt",
+			wantQuestion: "Your earlier answer to this one was lost (a queued notice landed in the menu), so I'm asking again. Should the review" +
+				" budget be kept for cross-model reviews? Its job is reviewing work another model built: the pool workers' branches, and" +
+				" soon the builders' branches too. This morning the builders and the reviewer spent it in three hours, so for the rest of" +
+				" this week that work is reviewed by its own model and then by the second account.",
+			wantChoices: []string{"Keep it for reviews (Recommended)", "Keep sharing it", "Type something else"},
+			wantFocused: "Keep it for reviews (Recommended)",
+			wantHeader:  "Ask  Review budget   Install timing   Submit",
+		},
+		{
+			fixture:      "question-multi-2.1.340-unnamed.txt",
+			wantQuestion: "Which color do you prefer?",
+			wantChoices:  []string{"Red", "Blue", "Type something else"},
+			wantFocused:  "Red",
+			wantHeader:   "Ask  Color   Size   Submit",
+		},
+		{
+			fixture:      "question-single-2.1.340.txt",
+			wantQuestion: "Which color do you prefer?",
+			wantChoices:  []string{"Red", "Blue", "Type something else"},
+			wantFocused:  "Red",
+			wantHeader:   "Ask · Color",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.fixture, func(t *testing.T) {
@@ -278,6 +313,9 @@ func TestParseQuestionDialog_Fixtures(t *testing.T) {
 			}
 			if q.Focused != tc.wantFocused {
 				t.Errorf("Focused = %q, want %q", q.Focused, tc.wantFocused)
+			}
+			if tc.wantHeader != "" && q.Header != tc.wantHeader {
+				t.Errorf("Header = %q, want %q", q.Header, tc.wantHeader)
 			}
 			if !strings.HasPrefix(q.requestID(), "tmux-question-") {
 				t.Errorf("requestID = %q, want the tmux-question- prefix", q.requestID())
@@ -399,6 +437,33 @@ func TestNudgeSessionSendsNoKeysIntoAskUserQuestionDialog(t *testing.T) {
 			requireNoKeys(t, ex.calls, tc.allowCancel)
 		})
 	}
+}
+
+// Claude Code 2.1.340 indents the select footer and leads it with navigation
+// hints, under a named session's rule. Its page must read as a pending
+// question that offers only its answering options, and a nudge must type
+// nothing into it: an unmatched footer let a queued notice answer one.
+func TestAskUserQuestion2_1_340PageIsPendingAndRefusesNudges(t *testing.T) {
+	pane := strings.Join(readQuestionFixture(t, "question-multi-2.1.340.txt"), "\n")
+	tm, _ := questionTmux(pane)
+	pending, err := (&Provider{tm: tm}).Pending("auq")
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	if pending == nil || pending.Kind != "question" {
+		t.Fatalf("Pending = %+v, want the open question", pending)
+	}
+	wantOptions := []string{"Keep it for reviews (Recommended)", "Keep sharing it"}
+	if !slices.Equal(pending.Options, wantOptions) {
+		t.Errorf("Options = %q, want %q (no free-text row)", pending.Options, wantOptions)
+	}
+
+	ex := &paneExecutor{pane: pane, inMode: "0"}
+	err = (&Tmux{cfg: DefaultConfig(), exec: ex}).NudgeSession("auq", "deferred reminder: you have mail")
+	if !errors.Is(err, runtime.ErrPendingInteraction) {
+		t.Fatalf("NudgeSession = %v, want runtime.ErrPendingInteraction", err)
+	}
+	requireNoKeys(t, ex.calls, false)
 }
 
 // A dialog answered long ago must not hold every later nudge.
