@@ -1,0 +1,60 @@
+  Done: the cache now expires entries after an hour, and the suite passes.
+
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+  Placeholder prose standing in for the conversation above the menu.
+
+✻ Baked for 4m 43s · done 4:49 PM
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Cache size
+
+  │ The cache holds at most 25 entries and evicts the oldest when a 26th arrives. At 21:39 today it held 26 for one reading,
+  │ not sustained. With the new importer adding up to 8 entries at once, a busy evening can sit above 25 and evict entries
+  │ that are still hot. Raise the limit?
+  ❯ 1. Raise to 30 (Recommended)
+       Room for the importer's 8 entries on a busy day. A real leak still shows: the memory alarm catches it, not this
+       count. Cost: a burst of 26–30 entries goes unflagged by this one check.
+    2. Leave at 25
+       Tighter ceiling. Cost: busy evenings may evict hot entries, each costing a reload from disk before the next request
+       is served.
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── project ─

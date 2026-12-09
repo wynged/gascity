@@ -1,0 +1,24 @@
+  Done. The test suite passes and the working tree is clean.
+
+
+
+✻ Brewed for 6s · done 4:59 PM
+
+❯ Call the AskUserQuestion tool once, with exactly one question: header
+  "Drill", asking which color I prefer, with options Red and Blue, each
+  described as "Drill option <name>". Leave the menu open and do nothing
+  else.
+
+
+────────────────────────────────────────────────────────────────────────────────
+  Ask · Drill
+
+  Which color do you prefer?
+  ❯ 1. Red
+       Drill option Red
+    2. Blue
+       Drill option Blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+────────────────────────────────────────────────────────────────────── project ─

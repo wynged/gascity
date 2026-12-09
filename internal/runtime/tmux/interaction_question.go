@@ -77,7 +77,9 @@ var (
 	// on the single-spaced join of the rows a narrow pane wrapped it across.
 	// Claude Code 2.1.340 leads it with navigation hints ("↑/↓ to navigate ·
 	// ←/→ to switch · Enter to select · Esc to cancel"), each closed by " · ".
-	askUserQuestionFooterRe = regexp.MustCompile(`^(?:[^·]*\S\s+·\s+)*Enter to select\b.*\bEsc to cancel$`)
+	// Claude Code 2.1.341 lowercases the keys ("enter to select · esc to
+	// cancel"), so the key names match in either case.
+	askUserQuestionFooterRe = regexp.MustCompile(`^(?:[^·]*\S\s+·\s+)*(?i:enter to select)\b.*\b(?i:esc to cancel)$`)
 
 	// askUserQuestionHeaderRe matches the tab-chip header row. A
 	// multi-question dialog leads it with the tab arrow ("← ☐ Approach …
@@ -333,10 +335,11 @@ func lastNonBlankRows(lines []string, n int) []int {
 // non-blank rows are the "Submit answers / Cancel" menu under "Ready to submit
 // your answers?" — or nil. Blank rows may stand between the three, as they do
 // between a question page's question and its options. One Enter on this page
-// submits every answer.
+// submits every answer. Its text matches in either case, as the select
+// footer's keys do since Claude Code 2.1.341 lowercased them.
 func parseReviewPage(lines []string) *parsedQuestion {
 	rows := lastNonBlankRows(lines, 3)
-	if len(rows) < 3 || strings.TrimSpace(lines[rows[0]]) != "Ready to submit your answers?" {
+	if len(rows) < 3 || !strings.EqualFold(strings.TrimSpace(lines[rows[0]]), "Ready to submit your answers?") {
 		return nil
 	}
 	prompt := rows[0]
@@ -344,7 +347,7 @@ func parseReviewPage(lines []string) *parsedQuestion {
 	labels := []string{"Submit answers", "Cancel"}
 	for k, row := range rows[1:] {
 		m := askUserQuestionOptionRe.FindStringSubmatch(strings.TrimSpace(lines[row]))
-		if m == nil || m[2] != fmt.Sprint(k+1) || strings.TrimSpace(m[3]) != labels[k] {
+		if m == nil || m[2] != fmt.Sprint(k+1) || !strings.EqualFold(strings.TrimSpace(m[3]), labels[k]) {
 			return nil
 		}
 		q.Choices = append(q.Choices, labels[k])
@@ -363,7 +366,7 @@ func parseReviewPage(lines []string) *parsedQuestion {
 		if askUserQuestionHeaderRe.MatchString(row) && q.Header == "" {
 			q.Header = strings.TrimSpace(askUserQuestionHeaderRe.FindStringSubmatch(row)[1])
 		}
-		if strings.Contains(row, "Review your answers") ||
+		if strings.Contains(strings.ToLower(row), "review your answers") ||
 			(strings.Contains(row, "✔ Submit") && (strings.Contains(row, "☐") || strings.Contains(row, "☒"))) {
 			anchored = true
 			break
