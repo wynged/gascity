@@ -30,9 +30,12 @@
 # runs further apart than the window. Each run therefore processes only the
 # bead.closed events with seq > the high-water seq persisted by the previous
 # run (bounded by WINDOW) and records the new high-water mark — the same cut
-# nudge-on-route.sh makes. Closes of session and message beads are skipped
-# before the dep lookup: they are lifecycle records, never blockers, and are
-# the majority of closes in a busy city.
+# nudge-on-route.sh makes. Closes of session, message and order-tracking
+# beads are skipped before the dep lookup: they are never blockers, and are
+# the majority of closes in a busy city. A blocker whose handling failed (a
+# nudge or a dependency read that failed, a suspended rig) is carried to the
+# runs of the next RETRY_FOR, so N closes cost N dependency reads plus one
+# per failure retried.
 #
 # Cross-rig blocker chains within a city are supported via a prefix->rig
 # lookup so `gc bd dep list` and `gc session nudge` are scoped to the rig that
@@ -73,6 +76,12 @@ MAX_PER_RUN="${GC_CASCADE_NUDGE_MAX_PER_RUN:-100}"
 # Dedup entries older than this are pruned so the state file stays bounded.
 # Must be at least WINDOW. Accepts a simple Ns / Nm / Nh duration.
 RETENTION="${GC_CASCADE_NUDGE_RETENTION:-1h}"
+# How long a blocker whose handling did not finish is carried to later runs:
+# a nudge that failed, a dependency read that failed, or a rig left cold
+# because it is suspended. The seq cut reads each close once, so without the
+# carry these would never be tried again; this is the reach the old 5m
+# rescan gave them. Timed from the first failure.
+RETRY_FOR="${GC_CASCADE_NUDGE_RETRY_FOR:-5m}"
 
 PACK_STATE_DIR="${GC_PACK_STATE_DIR:-${GC_CITY_RUNTIME_DIR:-$CITY/.gc/runtime}/packs/core}"
 STATE_FILE="$PACK_STATE_DIR/cascade-nudge-on-blocker-close-state.json"
@@ -228,14 +237,27 @@ BLOCKERS="$(printf '%s' "$BATCH" \
 # is interrupted (order deadline, supervisor reload, store error) leaves the
 # mark where it was and the next firing walks the same batch again — the
 # batch is bounded by MAX_PER_RUN, so that replay cannot itself hit the
-# deadline. A blocker whose dep lookup failed is skipped (`|| continue`), not
-# retried, exactly as before.
+# deadline. A blocker whose handling failed is carried in the state instead
+# (see RETRY_FOR), so the mark never waits on it.
 advance_seq() {
     [ "$HEAD_SEQ" -gt "$LAST_SEQ" ] || return 0
     _tmp="$(mktemp "$PACK_STATE_DIR/.cascade-nudge-on-blocker-close-seq.XXXXXX")"
     printf '%s\n' "$HEAD_SEQ" > "$_tmp"
     mv -f "$_tmp" "$SEQ_FILE"
 }
+# Load dedup state: "<blocker>|<dependent>" -> ISO timestamp for each handled
+# pair, and "retry:<blocker>" -> the ISO time of its first failure for each
+# blocker carried to later runs. A missing or corrupt file resets to empty.
+STATE="$(cat "$STATE_FILE" 2>/dev/null || true)"
+echo "$STATE" | jq -e 'type == "object"' >/dev/null 2>&1 || STATE='{}'
+RETRY_S="$(duration_to_seconds "$RETRY_FOR")"
+CARRIED="$(echo "$STATE" | jq -r --argjson keep "$RETRY_S" '
+        to_entries[]
+        | select((.key | startswith("retry:"))
+                 and (now - (.value | fromdateiso8601)) <= $keep)
+        | .key | ltrimstr("retry:")' 2>/dev/null)" || CARRIED=""
+BLOCKERS="$(printf '%s\n%s\n' "$BLOCKERS" "$CARRIED" | sed '/^$/d' | sort -u)"
+
 if [ -z "$BLOCKERS" ]; then
     advance_seq
     exit 0
@@ -247,20 +269,32 @@ fi
 # here and simply runs the bd/gc calls in their default scope.
 RIGS_JSON="$(gc rig list --json 2>/dev/null || true)"
 
-# Load dedup state (object mapping "<blocker>|<dependent>" -> ISO timestamp).
-STATE="$(cat "$STATE_FILE" 2>/dev/null || true)"
-echo "$STATE" | jq -e 'type == "object"' >/dev/null 2>&1 || STATE='{}'
-
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NUDGED=0
+
+# settle_blocker records how blocker $1's handling ended: carried to the next
+# run when $2 is non-empty (keeping the time of its first failure), else no
+# longer carried.
+settle_blocker() {
+    if [ -n "$2" ]; then
+        STATE="$(echo "$STATE" | jq --arg k "retry:$1" --arg now "$NOW" '.[$k] //= $now')"
+    elif printf '%s\n' "$CARRIED" | grep -qxF -- "$1"; then
+        STATE="$(echo "$STATE" | jq --arg k "retry:$1" 'del(.[$k])')"
+    fi
+}
+
 while IFS= read -r blocker; do
     [ -n "$blocker" ] || continue
+    carry=""
 
     set_rig_args "$blocker"
-    [ -z "$RIG_SUSPENDED" ] || continue
-    DEPS="$(gc bd dep list "$blocker" ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} \
-            --direction=up --type=blocks --json 2>/dev/null)" || continue
-    if [ -z "$DEPS" ] || [ "$DEPS" = "[]" ]; then continue; fi
+    if [ -n "$RIG_SUSPENDED" ]; then settle_blocker "$blocker" 1; continue; fi
+    if ! DEPS="$(gc bd dep list "$blocker" ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} \
+            --direction=up --type=blocks --json 2>/dev/null)"; then
+        settle_blocker "$blocker" 1
+        continue
+    fi
+    if [ -z "$DEPS" ] || [ "$DEPS" = "[]" ]; then settle_blocker "$blocker" ""; continue; fi
 
     # Dependents that are still open/deferred and have somewhere to send the
     # wake-up: an assigned dependent is nudged at its assignee; an unassigned
@@ -279,7 +313,7 @@ while IFS= read -r blocker; do
                    elif $route != "" then [.id, "route", $route]
                    else empty end
                  | @tsv' 2>/dev/null)" || ROWS=""
-    [ -n "$ROWS" ] || continue
+    if [ -z "$ROWS" ]; then settle_blocker "$blocker" ""; continue; fi
 
     while IFS="$(printf '\t')" read -r dep_id dep_kind target; do
         if [ -z "$dep_id" ] || [ -z "$dep_kind" ] || [ -z "$target" ]; then continue; fi
@@ -289,21 +323,21 @@ while IFS= read -r blocker; do
             continue
         fi
         set_rig_args "$dep_id"
-        [ -z "$RIG_SUSPENDED" ] || continue
+        if [ -n "$RIG_SUSPENDED" ]; then carry=1; continue; fi
         # A dependent this blocker's own blocked close holds is not
         # recorded, whether or not another blocker holds it too: this
         # blocker's later close that passes is this same pair, and must
         # still nudge. A dependent only another blocker holds has its pair
-        # recorded as handled, so the lookback's later runs do not read its
-        # blockers again: the close of its last blocker is its own
-        # (blocker, dependent) pair, and nudges.
+        # recorded as handled, so a carried run or a duplicate close does
+        # not read its blockers again: the close of its last blocker is its
+        # own (blocker, dependent) pair, and nudges.
         case "$(still_held "$dep_id" "$blocker")" in
             other)
                 STATE="$(echo "$STATE" | jq --arg k "$key" --arg now "$NOW" '.[$k] = $now')"
                 continue
                 ;;
-            # Left unrecorded, so each later run in the lookback reads its
-            # blockers again: one dep list per such dependent per run.
+            # Not carried either: the seq cut reads the blocker's later
+            # close, which is what can free the dependent.
             self) continue ;;
         esac
         if [ "$dep_kind" = "assignee" ]; then
@@ -311,26 +345,33 @@ while IFS= read -r blocker; do
             if gc session nudge ${RIG_ARG1:+"$RIG_ARG1" "$RIG_ARG2"} "$target" "$msg" >/dev/null 2>&1; then
                 STATE="$(echo "$STATE" | jq --arg k "$key" --arg now "$NOW" '.[$k] = $now')"
                 NUDGED=$((NUDGED + 1))
+            else
+                carry=1
             fi
         else
             msg="blocker $blocker closed — routed dependent $dep_id may be ready to claim"
             if nudge_routed_target "$target" "$msg"; then
                 STATE="$(echo "$STATE" | jq --arg k "$key" --arg now "$NOW" '.[$k] = $now')"
                 NUDGED=$((NUDGED + 1))
+            else
+                carry=1
             fi
         fi
     done <<EOF
 $ROWS
 EOF
+    settle_blocker "$blocker" "$carry"
 done <<EOF
 $BLOCKERS
 EOF
 advance_seq
 
-# Prune entries older than RETENTION so the state file stays bounded.
+# Prune pair entries older than RETENTION and carried blockers older than
+# RETRY_FOR so the state file stays bounded.
 RETENTION_S="$(duration_to_seconds "$RETENTION")"
-STATE="$(echo "$STATE" | jq --argjson keep "$RETENTION_S" \
-    'with_entries(select((now - (.value | fromdateiso8601)) <= $keep))')" || true
+STATE="$(echo "$STATE" | jq --argjson keep "$RETENTION_S" --argjson retry "$RETRY_S" \
+    'with_entries(select((now - (.value | fromdateiso8601))
+        <= (if (.key | startswith("retry:")) then $retry else $keep end)))')" || true
 
 # Atomic write: temp file in the same dir, then rename.
 TMP="$(mktemp "$PACK_STATE_DIR/.cascade-nudge-on-blocker-close-state.XXXXXX")"

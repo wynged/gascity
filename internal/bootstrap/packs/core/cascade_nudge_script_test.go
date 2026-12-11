@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // cascadeNudgeScriptPath is the on-disk copy of the cascade-nudge order's
@@ -19,12 +20,15 @@ const cascadeNudgeScriptPath = "assets/scripts/cascade-nudge-on-blocker-close.sh
 // cascadeNudgeEnvKeys are the settings that would point the script at a live
 // session's city, state, or trace file. The test supplies its own state dir.
 var cascadeNudgeEnvKeys = map[string]struct{}{
-	"GC_CITY":                    {},
-	"GC_CITY_RUNTIME_DIR":        {},
-	"GC_PACK_STATE_DIR":          {},
-	"GC_BD_TRACE_JSON":           {},
-	"GC_CASCADE_NUDGE_LOOKBACK":  {},
-	"GC_CASCADE_NUDGE_RETENTION": {},
+	"GC_CITY":                      {},
+	"GC_CITY_RUNTIME_DIR":          {},
+	"GC_PACK_STATE_DIR":            {},
+	"GC_BD_TRACE_JSON":             {},
+	"GC_CASCADE_NUDGE_LOOKBACK":    {},
+	"GC_CASCADE_NUDGE_WINDOW":      {},
+	"GC_CASCADE_NUDGE_MAX_PER_RUN": {},
+	"GC_CASCADE_NUDGE_RETENTION":   {},
+	"GC_CASCADE_NUDGE_RETRY_FOR":   {},
 }
 
 func runCascadeNudge(t *testing.T, binDir, stateDir string) (string, error) {
@@ -843,6 +847,279 @@ func TestCascadeNudgeSkipsOrderTrackingCloses(t *testing.T) {
 			}
 			if got != 1 || countNudgesTo(t, logPath, "worker-1") != 1 {
 				t.Fatalf("nudges = %d, want exactly 1 to worker-1; gc calls:\n%s", got, logged)
+			}
+		})
+	}
+}
+
+// TestCascadeNudgeSkipsSessionAndMessageCloses pins the lifecycle skip. Session
+// and message beads never block anything, and after order-tracking beads they
+// are most of a busy city's closes: a close of one must cost no dependency
+// lookup. A close of any other type, or with no type in its payload, is still
+// looked up and nudged. (Ported from gastownhall/gascity#9524.)
+func TestCascadeNudgeSkipsSessionAndMessageCloses(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	cases := []struct {
+		name      string
+		bead      string
+		wantLooks bool
+	}{
+		{"session close is skipped", `"issue_type":"session","labels":["gc:session"]`, false},
+		{"message close is skipped", `"issue_type":"message","labels":["gc:archive-after-inject"]`, false},
+		{"task close is kept", `"issue_type":"task"`, true},
+		{"close with no type is kept", `"labels":["gc:task"]`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			eventsPath := filepath.Join(dir, "events.jsonl")
+			line := `{"seq":7,"type":"bead.closed","actor":"gc","subject":"ga-blk","payload":{"bead":{"id":"ga-blk","status":"closed",` + tc.bead + `}}}` + "\n"
+			if err := os.WriteFile(eventsPath, []byte(line), 0o644); err != nil {
+				t.Fatalf("write events: %v", err)
+			}
+			binDir, logPath := fakeGCBin(t, cascadeFake{
+				eventsPath: eventsPath,
+				depJSON:    `[{"id":"ga-dep","status":"open","assignee":"worker-1"}]`,
+				failDir:    dir,
+			}.body())
+			if out, err := runCascadeNudge(t, binDir, filepath.Join(dir, "state")); err != nil {
+				t.Fatalf("cascade-nudge-on-blocker-close.sh failed: %v\n%s", err, out)
+			}
+			got, logged := countNudges(t, logPath)
+			looked := strings.Contains(logged, "gc bd dep list ga-blk")
+			if looked != tc.wantLooks {
+				t.Fatalf("dep lookup for ga-blk = %v, want %v; gc calls:\n%s", looked, tc.wantLooks, logged)
+			}
+			if !tc.wantLooks {
+				if got != 0 {
+					t.Fatalf("a %s must nudge no one; gc calls:\n%s", tc.name, logged)
+				}
+				return
+			}
+			if got != 1 || countNudgesTo(t, logPath, "worker-1") != 1 {
+				t.Fatalf("nudges = %d, want exactly 1 to worker-1; gc calls:\n%s", got, logged)
+			}
+		})
+	}
+}
+
+// TestCascadeNudgeReadsABlockerWithNoDependentsOnce pins the cost of a close
+// with nothing to wake. Most closed beads block nothing. The seq cut reads
+// each close once, so a read that finds no dependents is not repeated by later
+// runs; a read that fails is carried, so the next run reads it again.
+// (Adapted from gastownhall/gascity#9524, whose memo the seq cut replaces.)
+func TestCascadeNudgeReadsABlockerWithNoDependentsOnce(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	failMarker := filepath.Join(dir, "dep-list-fails")
+	eventsPath := writeCascadeCloseEvent(t, "ga-blk")
+	binDir, logPath := fakeGCBin(t, "case \"$1\" in\n"+
+		"events) cat '"+eventsPath+"' ;;\n"+
+		"bd) if [ -e '"+failMarker+"' ]; then exit 1; fi; printf '%s\\n' '[]' ;;\n"+
+		"esac\nexit 0\n")
+	depLists := func() int {
+		t.Helper()
+		logged, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read gc log: %v", err)
+		}
+		return strings.Count(string(logged), "gc bd dep list ga-blk ")
+	}
+	run := func(n int) {
+		t.Helper()
+		if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+			t.Fatalf("run %d: cascade-nudge-on-blocker-close.sh failed: %v\n%s", n, err, out)
+		}
+	}
+
+	if err := os.WriteFile(failMarker, nil, 0o644); err != nil {
+		t.Fatalf("write fail marker: %v", err)
+	}
+	run(1)
+	if got := depLists(); got != 1 {
+		t.Fatalf("run 1: dep lists = %d, want 1", got)
+	}
+	if !cascadeStateHasKey(t, stateDir, "retry:ga-blk") {
+		t.Fatal("a failed read must carry the blocker to the next run")
+	}
+
+	if err := os.Remove(failMarker); err != nil {
+		t.Fatalf("remove fail marker: %v", err)
+	}
+	run(2)
+	if got := depLists(); got != 2 {
+		t.Fatalf("run 2: dep lists = %d, want 2; a failed read must be retried", got)
+	}
+	if cascadeStateHasKey(t, stateDir, "retry:ga-blk") {
+		t.Fatal("a read with no dependents must end the carry")
+	}
+
+	run(3)
+	if got := depLists(); got != 2 {
+		t.Fatalf("run 3: dep lists = %d, want 2; a blocker with no dependents must not be read again", got)
+	}
+}
+
+// TestCascadeNudgeReadsABlockerClosedAgain pins the cut to the close, not the
+// bead. A blocker can close with no dependents, be reopened, gain a `blocks`
+// dependent and close again: the second close is a new event and its
+// dependent is nudged. (Ported from gastownhall/gascity#9524.)
+func TestCascadeNudgeReadsABlockerClosedAgain(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	eventsPath := filepath.Join(dir, "events.jsonl")
+	depsPath := filepath.Join(dir, "deps.json")
+	closeEvent := func(seq int) string {
+		return fmt.Sprintf(`{"seq":%d,"type":"bead.closed","actor":"gc","subject":"ga-blk","payload":{"bead":{"id":"ga-blk","status":"closed"}}}`+"\n", seq)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	binDir, logPath := fakeGCBin(t, "case \"$1\" in\n"+
+		"events) cat '"+eventsPath+"' ;;\n"+
+		"bd) case \"$*\" in\n"+
+		"    *direction=down*) printf '%s\\n' '[]' ;;\n"+
+		"    *) cat '"+depsPath+"' ;;\n"+
+		"    esac ;;\n"+
+		"esac\nexit 0\n")
+	run := func(n int) {
+		t.Helper()
+		if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+			t.Fatalf("run %d: cascade-nudge-on-blocker-close.sh failed: %v\n%s", n, err, out)
+		}
+	}
+
+	write(eventsPath, closeEvent(7))
+	write(depsPath, "[]\n")
+	run(1)
+	if got, logged := countNudges(t, logPath); got != 0 {
+		t.Fatalf("run 1: nudges = %d, want 0 for a blocker with no dependents; gc calls:\n%s", got, logged)
+	}
+
+	write(eventsPath, closeEvent(7)+closeEvent(9))
+	write(depsPath, `[{"id":"ga-dep","status":"open","assignee":"worker-1"}]`+"\n")
+	run(2)
+	if got, logged := countNudges(t, logPath); got != 1 || countNudgesTo(t, logPath, "worker-1") != 1 {
+		t.Fatalf("run 2: nudges = %d, want exactly 1 to worker-1 for ga-blk's second close; gc calls:\n%s", got, logged)
+	}
+}
+
+// TestCascadeNudgeReadsEachCloseOnce is the cost drill behind the seq cut
+// (gs-6of.2). The order fires on every bead.closed, and each firing used to
+// re-read every close still inside its lookback, so N closes in a window cost
+// about N²/2 dependency reads. With the cut, N closes cost N reads in total,
+// however they are spread across firings, and a firing with nothing new
+// reads nothing.
+func TestCascadeNudgeReadsEachCloseOnce(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	const closes = 12
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	eventsPath := filepath.Join(dir, "events.jsonl")
+	binDir, logPath := fakeGCBin(t, cascadeFake{
+		eventsPath: eventsPath,
+		depJSON:    `[]`,
+		failDir:    dir,
+	}.body())
+	depLists := func() int {
+		t.Helper()
+		logged, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read gc log: %v", err)
+		}
+		return strings.Count(string(logged), "gc bd dep list ")
+	}
+	var events strings.Builder
+	for i := range closes {
+		id := fmt.Sprintf("ga-c%d", i)
+		fmt.Fprintf(&events, `{"seq":%d,"type":"bead.closed","actor":"gc","subject":%q,"payload":{"bead":{"id":%q,"status":"closed","issue_type":"task"}}}`+"\n", 100+i, id, id)
+		if err := os.WriteFile(eventsPath, []byte(events.String()), 0o644); err != nil {
+			t.Fatalf("write events: %v", err)
+		}
+		if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+			t.Fatalf("firing %d: cascade-nudge-on-blocker-close.sh failed: %v\n%s", i+1, err, out)
+		}
+		if got := depLists(); got != i+1 {
+			t.Fatalf("after firing %d: dep lists = %d, want %d (one per close so far)", i+1, got, i+1)
+		}
+	}
+	// A firing with no new close reads nothing.
+	if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+		t.Fatalf("idle firing: %v\n%s", err, out)
+	}
+	if got := depLists(); got != closes {
+		t.Fatalf("after an idle firing: dep lists = %d, want %d", got, closes)
+	}
+	t.Logf("%d closes over %d firings: %d dep lists (a full rescan per firing would make %d)",
+		closes, closes+1, depLists(), closes*(closes+1)/2+closes)
+}
+
+// TestCascadeNudgeDropsAnExpiredCarry pins the bound on retries: a blocker
+// carried longer than RETRY_FOR since its first failure is not read again.
+func TestCascadeNudgeDropsAnExpiredCarry(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	for name, tc := range map[string]struct {
+		since     string
+		wantLooks bool
+	}{
+		"a fresh carry is read":       {since: "now", wantLooks: true},
+		"an expired carry is dropped": {since: "2000-01-01T00:00:00Z", wantLooks: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			stateDir := filepath.Join(dir, "state")
+			if err := os.MkdirAll(stateDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			since := tc.since
+			if since == "now" {
+				since = time.Now().UTC().Format(time.RFC3339)
+			}
+			state := `{"retry:ga-blk":"` + since + `"}`
+			if err := os.WriteFile(filepath.Join(stateDir, "cascade-nudge-on-blocker-close-state.json"), []byte(state), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// The only close in the window is behind the recorded mark.
+			if err := os.WriteFile(filepath.Join(stateDir, "cascade-nudge-on-blocker-close-seq"), []byte("7\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			binDir, logPath := fakeGCBin(t, cascadeFake{
+				eventsPath: writeCascadeCloseEvent(t, "ga-other"),
+				depJSON:    `[{"id":"ga-dep","status":"open","assignee":"worker-1"}]`,
+				failDir:    dir,
+			}.body())
+			if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+				t.Fatalf("cascade-nudge-on-blocker-close.sh failed: %v\n%s", err, out)
+			}
+			_, logged := countNudges(t, logPath)
+			if strings.Contains(logged, "gc bd dep list ga-other") {
+				t.Fatalf("a close behind the mark must not be read; gc calls:\n%s", logged)
+			}
+			if looked := strings.Contains(logged, "gc bd dep list ga-blk"); looked != tc.wantLooks {
+				t.Fatalf("dep lookup for carried ga-blk = %v, want %v; gc calls:\n%s", looked, tc.wantLooks, logged)
+			}
+			if tc.wantLooks {
+				if countNudgesTo(t, logPath, "worker-1") != 1 {
+					t.Fatalf("the carried blocker's dependent must be nudged; gc calls:\n%s", logged)
+				}
+				if cascadeStateHasKey(t, stateDir, "retry:ga-blk") {
+					t.Fatal("a carry that succeeds must end")
+				}
 			}
 		})
 	}
