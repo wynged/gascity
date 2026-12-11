@@ -1124,3 +1124,50 @@ func TestCascadeNudgeDropsAnExpiredCarry(t *testing.T) {
 		})
 	}
 }
+
+// TestCascadeNudgeRestartsAnExpiredCarryOnANewFailure pins that a stale
+// retry key does not swallow a later failure. A carry can expire unpruned
+// (a run with no blockers exits before the prune); if that blocker closes
+// again and its read fails again, the new failure must get a fresh RETRY_FOR,
+// not inherit the old first-failure time and be pruned in the same run.
+func TestCascadeNudgeRestartsAnExpiredCarryOnANewFailure(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available; cascade-nudge-on-blocker-close.sh requires it")
+	}
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := `{"retry:ga-blk":"2000-01-01T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(stateDir, "cascade-nudge-on-blocker-close-state.json"), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eventsPath := writeCascadeCloseEvent(t, "ga-blk")
+	binDir, _ := fakeGCBin(t, "case \"$1\" in\n"+
+		"events) cat '"+eventsPath+"' ;;\n"+
+		"bd) exit 1 ;;\n"+
+		"esac\nexit 0\n")
+	if out, err := runCascadeNudge(t, binDir, stateDir); err != nil {
+		t.Fatalf("cascade-nudge-on-blocker-close.sh failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(stateDir, "cascade-nudge-on-blocker-close-state.json"))
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	var state map[string]string
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("parse state: %v\n%s", err, data)
+	}
+	since, ok := state["retry:ga-blk"]
+	if !ok {
+		t.Fatalf("a new failure must carry the blocker; state: %s", data)
+	}
+	first, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		t.Fatalf("parse retry time %q: %v", since, err)
+	}
+	if time.Since(first) > time.Minute {
+		t.Fatalf("retry:ga-blk = %s, want a fresh first-failure time", since)
+	}
+}

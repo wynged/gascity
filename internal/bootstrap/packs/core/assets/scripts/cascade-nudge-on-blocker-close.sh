@@ -277,7 +277,11 @@ NUDGED=0
 # longer carried.
 settle_blocker() {
     if [ -n "$2" ]; then
-        STATE="$(echo "$STATE" | jq --arg k "retry:$1" --arg now "$NOW" '.[$k] //= $now')"
+        # Keep the first-failure time only while it is within RETRY_FOR: a
+        # stale key from an earlier, expired carry starts a fresh one.
+        STATE="$(echo "$STATE" | jq --arg k "retry:$1" --arg now "$NOW" --argjson retry "$RETRY_S" \
+            '.[$k] = (if has($k) and ((now - (.[$k] | fromdateiso8601)) <= $retry)
+                      then .[$k] else $now end)')"
     elif printf '%s\n' "$CARRIED" | grep -qxF -- "$1"; then
         STATE="$(echo "$STATE" | jq --arg k "retry:$1" 'del(.[$k])')"
     fi
@@ -364,7 +368,6 @@ EOF
 done <<EOF
 $BLOCKERS
 EOF
-advance_seq
 
 # Prune pair entries older than RETENTION and carried blockers older than
 # RETRY_FOR so the state file stays bounded.
@@ -377,6 +380,11 @@ STATE="$(echo "$STATE" | jq --argjson keep "$RETENTION_S" --argjson retry "$RETR
 TMP="$(mktemp "$PACK_STATE_DIR/.cascade-nudge-on-blocker-close-state.XXXXXX")"
 printf '%s\n' "$STATE" > "$TMP"
 mv -f "$TMP" "$STATE_FILE"
+
+# Advance the mark only after the state is on disk: a run killed between the
+# two replays its batch (idempotent through the pair dedup) instead of losing
+# the retry keys it just recorded.
+advance_seq
 
 if [ "$NUDGED" -gt 0 ]; then
     echo "cascade-nudge-on-blocker-close: nudged $NUDGED dependent(s)"
