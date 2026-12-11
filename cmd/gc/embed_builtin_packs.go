@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/gastownhall/gascity/internal/builtinpacks"
@@ -453,14 +454,75 @@ var cityTOMLBeadsPeekDecodes atomic.Int64
 // peekCityTOMLBeads answers the [beads] peek for tomlPath. Decoding TOML means
 // decoding the whole file, about 15 ms for a production-sized city.toml, and a
 // one-shot command asks many times (10 per `gc bd show` on maintainer-city), so
-// inside an invocation memo scope the file is decoded once. Outside a scope
-// every peek reads the file, so a long-lived process sees edits.
+// inside an invocation memo scope the file is decoded once. Outside a scope the
+// answer comes from cityTOMLBeadsPeekStatMemo, which decodes again whenever the
+// file's stat changes, so a long-lived process (the supervisor's reconciler
+// peeks per demand target per tick) sees edits on its next peek.
 func peekCityTOMLBeads(tomlPath string) cityTOMLBeadsPeek {
 	if memo := currentInvocationConfigMemo(); memo != nil {
 		return memo.cityTOMLBeadsPeek(tomlPath)
 	}
-	peek, _ := decodeCityTOMLBeadsPeek(tomlPath)
+	return statMemoCityTOMLBeadsPeek(tomlPath)
+}
+
+// cityTOMLBeadsPeekStatMemo holds, by normalized path, the last decoded [beads]
+// peek of each city.toml read outside an invocation memo scope, with the stat
+// the file had when it was read. An entry answers only while the file still
+// stats the same: the same file (os.SameFile), size and modification time.
+var cityTOMLBeadsPeekStatMemo sync.Map // normalized path -> cityTOMLBeadsPeekStatEntry
+
+type cityTOMLBeadsPeekStatEntry struct {
+	info os.FileInfo
+	peek cityTOMLBeadsPeek
+}
+
+// cityTOMLBeadsPeekRacyWindow is how recently modified a city.toml may be and
+// still have its answer remembered. File times are only as fine as the
+// kernel's clock tick (or a second, or two, on some filesystems), so a
+// same-size rewrite within that grain keeps the stat a remembered answer was
+// keyed by. An answer is remembered only once the file is older than this,
+// when any later write must change its modification time. Go's build cache
+// uses the same cutoff for the same reason.
+const cityTOMLBeadsPeekRacyWindow = 2 * time.Second
+
+// statMemoCityTOMLBeadsPeek answers peekCityTOMLBeads outside an invocation
+// memo scope. A file that cannot be stat'd gets no remembered answer; only an
+// answer that decoded both fields is remembered (the decode's own rule), and
+// only for a file older than cityTOMLBeadsPeekRacyWindow.
+func statMemoCityTOMLBeadsPeek(tomlPath string) cityTOMLBeadsPeek {
+	key := normalizePathForCompare(filepath.Clean(tomlPath))
+	info, err := os.Stat(tomlPath)
+	if err != nil {
+		cityTOMLBeadsPeekStatMemo.Delete(key)
+		peek, _ := decodeCityTOMLBeadsPeek(tomlPath)
+		return peek
+	}
+	// On Windows os.Stat leaves the file ID unread and os.SameFile loads it
+	// from the path at its first call; load it now, so a stored stat names
+	// the file this stat saw rather than whatever the path holds at the next
+	// comparison. Elsewhere this is a no-op.
+	os.SameFile(info, info)
+	if v, ok := cityTOMLBeadsPeekStatMemo.Load(key); ok {
+		if entry, isEntry := v.(cityTOMLBeadsPeekStatEntry); isEntry && sameCityTOMLStat(entry.info, info) {
+			return entry.peek
+		}
+	}
+	// info was taken before the read, so a write that lands during the decode
+	// leaves the file stat'ing differently from the remembered entry, and the
+	// next peek decodes again.
+	peek, ok := decodeCityTOMLBeadsPeek(tomlPath)
+	if !ok || time.Since(info.ModTime()) < cityTOMLBeadsPeekRacyWindow {
+		cityTOMLBeadsPeekStatMemo.Delete(key)
+		return peek
+	}
+	cityTOMLBeadsPeekStatMemo.Store(key, cityTOMLBeadsPeekStatEntry{info: info, peek: peek})
 	return peek
+}
+
+// sameCityTOMLStat reports whether two stats of a city.toml saw the same file
+// at the same size and modification time.
+func sameCityTOMLStat(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // decodeCityTOMLBeadsPeek reads tomlPath and decodes the provider and backend
