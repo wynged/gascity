@@ -2,12 +2,14 @@
 # deterministic gc bd verbs per bead scope (read-only gc bd sql selections, then
 # gc bd close/update/purge/prune/delete) plus count thresholds. No LLM judgment
 # needed — runs inline in the controller. The timeout covers one bd fork per
-# selection and per verb batch across the city and every rig scope.
+# selection and per verb batch across the city and every rig scope. Hourly:
+# its thresholds are a day (stale wisps), a week (purge) and a month (stale
+# issues), so a run every 30 minutes only doubled the reads on every store.
 [order]
 description = "Reap stale wisps and purge closed molecules"
 exec = "$PACK_DIR/assets/scripts/reaper.sh"
 trigger = "cooldown"
-interval = "30m"
+interval = "1h"
 timeout = "900s"
 skip_aliases = ["mol-dog-reaper"]
 # Interim: the script reads through `gc bd sql`, which an http-served store

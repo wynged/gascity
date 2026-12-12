@@ -6357,7 +6357,7 @@ func TestReaperOrderAndScriptDefaults(t *testing.T) {
 	if !strings.Contains(string(orderData), `exec = "$PACK_DIR/assets/scripts/reaper.sh"`) {
 		t.Fatalf("reaper order does not execute the Core reaper script:\n%s", orderData)
 	}
-	if !strings.Contains(string(orderData), `interval = "30m"`) {
+	if !strings.Contains(string(orderData), `interval = "1h"`) {
 		t.Fatalf("reaper order interval changed unexpectedly:\n%s", orderData)
 	}
 }
@@ -7939,7 +7939,11 @@ const maintenanceBdAppliedIDsJSON = `    if [ -n "${BD_CLOSE_FAIL:-}" ]; then
 // The fake `gc bd --city C [--rig R]` route:
 //   - answers `sql ... "SELECT DATABASE()"` with the scope's database
 //     (FAKE_SCOPE_DBS="city=beads rig:api=apidb"; the city defaults to its
-//     .beads/metadata.json dolt_database, then to beads);
+//     .beads/metadata.json dolt_database, then to beads), and a query that
+//     also asks @@hostname with the scope's server as well, when one is set
+//     (FAKE_SCOPE_SERVER for every scope, FAKE_SCOPE_SERVERS="city=h:1
+//     rig:api=h:2" per scope); with none it answers the database alone, as a
+//     store that names no server;
 //   - serves every other `sql --csv|--json <query>` from the test's `dolt`
 //     (a stub, or a real dolt sql-server at GC_DOLT_HOST/GC_DOLT_PORT in the
 //     dolt_integration tests), which plays the scope's store, so the
@@ -8068,6 +8072,20 @@ if [ "${1:-}" = "bd" ]; then
       fi
       case "${3:-}" in
         *"SELECT DATABASE()"*)
+          fake_server="${FAKE_SCOPE_SERVER:-}"
+          for fake_pair in ${FAKE_SCOPE_SERVERS:-}; do
+            case "$fake_pair" in
+              "$fake_scope="*) fake_server="${fake_pair#*=}" ;;
+            esac
+          done
+          case "${3:-}" in
+            *"@@hostname"*)
+              if [ -n "$fake_server" ]; then
+                printf 'DATABASE(),server\n%s,%s\n' "$fake_db" "$fake_server"
+                exit 0
+              fi
+              ;;
+          esac
           printf 'DATABASE()\n%s\n' "$fake_db"
           exit 0
           ;;

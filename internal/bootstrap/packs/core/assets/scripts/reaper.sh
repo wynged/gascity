@@ -1026,10 +1026,166 @@ subtree_ancestors() {
         }'
 }
 
+# The selections below are shared by the steps that run them on one scope and
+# by the store census (run_store_census), which counts each of them for every
+# database of a server in one query; sharing the text keeps the two counts
+# the same selection.
+
+# stale_wisp_count_query <db> counts stale non-closed, non-message wisps
+# (Step 1, and the Step 6a anomaly check).
+stale_wisp_count_query() {
+    cat <<SQL
+        SELECT COUNT(*) FROM \`$1\`.wisps
+        WHERE status IN ('open', 'hooked', 'in_progress')
+        AND issue_type NOT IN ('message')
+        AND created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $MAX_AGE_H HOUR)
+SQL
+}
+
+# mail_wisp_count_query <db> counts open mail wisps (Step 6b).
+mail_wisp_count_query() {
+    cat <<SQL
+        SELECT COUNT(*) FROM \`$1\`.wisps
+        WHERE status IN ('open', 'hooked', 'in_progress')
+        AND issue_type = 'message'
+SQL
+}
+
+# nudge_expires_at_sql prints the parsed metadata.expires_at of issue alias i:
+# whole-second RFC3339+Z, microsecond-width RFC3339 (MySQL %f tops out at 6
+# fractional digits), and full RFC3339Nano (7-9 fractional digits) by
+# truncating the fractional part to whole seconds. NULL when every pattern
+# fails.
+nudge_expires_at_sql() {
+    cat <<'SQL'
+COALESCE(
+            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%s.%fZ'),
+            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%sZ'),
+            STR_TO_DATE(CONCAT(SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '.', 1), 'Z'), '%Y-%m-%dT%H:%i:%sZ')
+        )
+SQL
+}
+
+# nudge_unparseable_query <db> <select-list> selects open gc:nudge beads whose
+# metadata.expires_at is set but parses as no time (Step 4's anomaly check).
+nudge_unparseable_query() {
+    cat <<SQL
+        SELECT $2
+        FROM \`$1\`.issues i
+        INNER JOIN \`$1\`.labels lbl ON lbl.issue_id = i.id AND lbl.label = 'gc:nudge'
+        WHERE i.status IN ('open', 'in_progress')
+        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) IS NOT NULL
+        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) != ''
+        AND $(nudge_expires_at_sql) IS NULL
+SQL
+}
+
+# nudge_expired_query <db> <select-list> selects open, unassigned gc:nudge
+# beads whose metadata.expires_at is in the past (Step 4).
+nudge_expired_query() {
+    cat <<SQL
+        SELECT $2
+        FROM \`$1\`.issues i
+        INNER JOIN \`$1\`.labels lbl ON lbl.issue_id = i.id AND lbl.label = 'gc:nudge'
+        WHERE i.status IN ('open', 'in_progress')
+        AND COALESCE(i.assignee, '') = ''
+        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) IS NOT NULL
+        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) != ''
+        AND $(nudge_expires_at_sql) < UTC_TIMESTAMP()
+SQL
+}
+
+# stale_issue_query <db> <select-list> selects the stale issues Step 5 closes:
+# no update in STALE_ISSUE_AGE, not P0/P1, not an epic, no TTL stamp, no
+# durable extmsg label and no open or in-progress dependency in either
+# direction.
+stale_issue_query() {
+    cat <<SQL
+        SELECT $2
+        FROM \`$1\`.issues
+        WHERE status IN ('open', 'in_progress')
+        AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $STALE_AGE_H HOUR)
+        AND priority > 1
+        AND issue_type != 'epic'
+        AND (
+            JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.expires_at')) IS NULL
+            OR JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.expires_at')) = ''
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM \`$1\`.labels lbl
+            WHERE lbl.issue_id = \`$1\`.issues.id
+            AND lbl.label IN (
+                'gc:extmsg-group',
+                'gc:extmsg-participant',
+                'gc:extmsg-binding',
+                'gc:extmsg-membership',
+                'gc:extmsg-transcript-state',
+                'gc:extmsg-transcript'
+            )
+        )
+        AND id NOT IN (
+            SELECT DISTINCT d.issue_id FROM \`$1\`.dependencies d
+            INNER JOIN \`$1\`.issues i ON d.depends_on_issue_id = i.id
+            WHERE i.status IN ('open', 'in_progress')
+            AND d.issue_id IS NOT NULL
+            UNION
+            SELECT DISTINCT d.depends_on_issue_id FROM \`$1\`.dependencies d
+            INNER JOIN \`$1\`.issues i ON d.issue_id = i.id
+            WHERE i.status IN ('open', 'in_progress')
+            AND d.depends_on_issue_id IS NOT NULL
+        )
+SQL
+}
+
+# purge_candidate_count_query <db> counts the closed wisps-plane rows Step 3's
+# `gc bd purge --wisps-plane --older-than PURGE_AGE` can delete: bd selects
+# rows of the wisps table with status closed and a closed_at before its
+# cutoff. The count's cutoff is a day later than bd's, so a closed_at
+# written in any time zone is counted: it covers bd's selection and is never
+# smaller. It prints nothing when PURGE_AGE is not given in hours, which the
+# count cannot express, or when PURGE_PLANE_FLAG selects other than the wisps
+# plane.
+purge_candidate_count_query() {
+    local hours
+    [ "$PURGE_PLANE_FLAG" = "--wisps-plane" ] || return 0
+    case "$PURGE_AGE" in
+        *[0-9]h) hours="${PURGE_AGE%h}" ;;
+        *) return 0 ;;
+    esac
+    case "$hours" in ''|*[!0-9]*) return 0 ;; esac
+    hours=$((10#$hours > 24 ? 10#$hours - 24 : 0))
+    cat <<SQL
+        SELECT COUNT(*) FROM \`$1\`.wisps
+        WHERE status = 'closed'
+        AND closed_at IS NOT NULL
+        AND closed_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $hours HOUR)
+SQL
+}
+
+# workflow_root_census_query <db> <candidate_cte> <table> <alias>
+# <issue_type_exclusions> counts, in one read, Step 2's candidate workflow
+# roots skipped by their store ref (the rows of the _base CTE that the
+# candidate CTE drops: workflow_root_store_ref_skipped_count_query) and its
+# candidates (workflow_root_candidate_count_query). Both CTEs select table
+# ids, so each base row joins at most one candidate.
+workflow_root_census_query() {
+    local candidate_cte="$2"
+
+    cat <<SQL
+        WITH $(workflow_root_candidate_ctes "$@")
+        SELECT COUNT(*) - COUNT(candidate.id) AS skipped, COUNT(candidate.id) AS candidates
+        FROM ${candidate_cte}_base base
+        LEFT JOIN $candidate_cte candidate ON candidate.id = base.id
+SQL
+}
+
 # reap_scope runs Steps 1-6b against the current scope.
 reap_scope() {
     local DB="$SCOPE_DB"
     local stale_wisp_count
+    # Wisps this scope's Steps 1-2 close, which the census's Step 6a count
+    # predates.
+    local wisps_closed_before=$((TOTAL_CLOSED_WISPS + TOTAL_WORKFLOW_ROOTS_CLOSED))
     local rows
     local ids
     local count
@@ -1046,13 +1202,12 @@ reap_scope() {
     # a wisp, or in a status the reaper does not close) keeps its whole
     # ancestry open, so no close — bare or --force — ever lands on a bead
     # whose open child stays open.
-    get_sql_count "stale non-closed wisp" "
-        SELECT COUNT(*) FROM \`$DB\`.wisps
-        WHERE status IN ('open', 'hooked', 'in_progress')
-        AND issue_type NOT IN ('message')
-        AND created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $MAX_AGE_H HOUR)
-    " || true
-    stale_wisp_count=$SQL_COUNT_RESULT
+    if census_count stale_wisps; then
+        stale_wisp_count=$CENSUS_RESULT
+    else
+        get_sql_count "stale non-closed wisp" "$(stale_wisp_count_query "$DB")" || true
+        stale_wisp_count=$SQL_COUNT_RESULT
+    fi
     TOTAL_STALE_WISPS=$((TOTAL_STALE_WISPS + stale_wisp_count))
 
     if [ "$stale_wisp_count" -gt 0 ] && get_sql_rows "stale wisp subtree" "$(stale_wisp_subtree_query "$DB")"; then
@@ -1112,22 +1267,30 @@ reap_scope() {
     # for the later steps and scopes, and each census starts at a random
     # candidate, so the censuses it cuts short still reach every root.
     WORKFLOW_ROOT_CENSUS_CUT=0
-    if get_sql_count "workflow wisp roots skipped by root store ref" "$(workflow_root_store_ref_skipped_count_query "$DB" "workflow_wisp_root_candidates" "wisps" "w" "'message'")"; then
+    if census_count wisp_root_store_ref_skipped; then
+        TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED=$((TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED + CENSUS_RESULT))
+    elif get_sql_count "workflow wisp roots skipped by root store ref" "$(workflow_root_store_ref_skipped_count_query "$DB" "workflow_wisp_root_candidates" "wisps" "w" "'message'")"; then
         TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED=$((TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED + SQL_COUNT_RESULT))
     fi
-    reap_workflow_roots wisp "workflow_wisp_root_candidates" "wisps" "w" "'message'"
+    census_none wisp_root_candidates ||
+        reap_workflow_roots wisp "workflow_wisp_root_candidates" "wisps" "w" "'message'"
 
     budget_stops_before 2-issue-roots && return 0
 
-    if get_sql_count "workflow issue roots skipped by root store ref" "$(workflow_root_store_ref_skipped_count_query "$DB" "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'")"; then
+    if census_count issue_root_store_ref_skipped; then
+        TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED=$((TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED + CENSUS_RESULT))
+    elif get_sql_count "workflow issue roots skipped by root store ref" "$(workflow_root_store_ref_skipped_count_query "$DB" "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'")"; then
         TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED=$((TOTAL_WORKFLOW_ROOTS_STORE_REF_SKIPPED + SQL_COUNT_RESULT))
     fi
     if [ "$SCOPE_KIND" != "city" ]; then
-        if get_sql_count "workflow issue root candidate" "$(workflow_root_candidate_count_query "$DB" "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'")"; then
+        if census_count issue_root_candidates; then
+            TOTAL_WORKFLOW_ISSUE_ROOTS_SKIPPED=$((TOTAL_WORKFLOW_ISSUE_ROOTS_SKIPPED + CENSUS_RESULT))
+        elif get_sql_count "workflow issue root candidate" "$(workflow_root_candidate_count_query "$DB" "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'")"; then
             TOTAL_WORKFLOW_ISSUE_ROOTS_SKIPPED=$((TOTAL_WORKFLOW_ISSUE_ROOTS_SKIPPED + SQL_COUNT_RESULT))
         fi
     else
-        reap_workflow_roots issue "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'"
+        census_none issue_root_candidates ||
+            reap_workflow_roots issue "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'"
     fi
 
     budget_stops_before 3 && return 0
@@ -1150,19 +1313,8 @@ reap_scope() {
     # return NULL and are recorded as anomalies rather than silently skipped.
     # Nudge shadows land in the sling target's store (a rig for a rig-scoped
     # sling, gastownhall/gascity#5285), so this runs in every scope.
-    if get_sql_rows "expired nudge bead with parse anomaly" "
-        SELECT i.id
-        FROM \`$DB\`.issues i
-        INNER JOIN \`$DB\`.labels lbl ON lbl.issue_id = i.id AND lbl.label = 'gc:nudge'
-        WHERE i.status IN ('open', 'in_progress')
-        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) IS NOT NULL
-        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) != ''
-        AND COALESCE(
-            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%s.%fZ'),
-            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%sZ'),
-            STR_TO_DATE(CONCAT(SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '.', 1), 'Z'), '%Y-%m-%dT%H:%i:%sZ')
-        ) IS NULL
-    "; then
+    if ! census_none nudge_unparseable &&
+        get_sql_rows "expired nudge bead with parse anomaly" "$(nudge_unparseable_query "$DB" "i.id")"; then
         while IFS= read -r bad_id; do
             [ -z "$bad_id" ] && continue
             scope_anomaly "nudge bead $bad_id in $DB has unparseable expires_at; skipped by TTL reaper"
@@ -1175,20 +1327,8 @@ reap_scope() {
     # shadow beads are created unassigned, so the COALESCE(i.assignee,'')=''
     # filter makes that invariant explicit. An assigned expired nudge is a
     # producer anomaly and is skipped here and by the stale path below.
-    if get_sql_rows "expired nudge bead" "
-        SELECT i.id
-        FROM \`$DB\`.issues i
-        INNER JOIN \`$DB\`.labels lbl ON lbl.issue_id = i.id AND lbl.label = 'gc:nudge'
-        WHERE i.status IN ('open', 'in_progress')
-        AND COALESCE(i.assignee, '') = ''
-        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) IS NOT NULL
-        AND JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')) != ''
-        AND COALESCE(
-            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%s.%fZ'),
-            STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '%Y-%m-%dT%H:%i:%sZ'),
-            STR_TO_DATE(CONCAT(SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.expires_at')), '.', 1), 'Z'), '%Y-%m-%dT%H:%i:%sZ')
-        ) < UTC_TIMESTAMP()
-    "; then
+    if ! census_none nudge_expired &&
+        get_sql_rows "expired nudge bead" "$(nudge_expired_query "$DB" "i.id")"; then
         ids=$SQL_ROWS_RESULT
         count=$(count_lines "$ids")
         TOTAL_WOULD_EXPIRE=$((TOTAL_WOULD_EXPIRE + count))
@@ -1204,42 +1344,14 @@ reap_scope() {
     # Step 5: auto-close stale issues (exclude P0/P1, epics, durable extmsg
     # records, TTL-stamped beads and beads with an active dependency in either
     # direction). Only the city scope's issues are auto-closed; stale rig
-    # issues are counted as skipped.
-    if get_sql_rows "stale issue" "
-        SELECT id, CASE WHEN COALESCE(assignee, '') = '' THEN 'bare' ELSE 'force' END
-        FROM \`$DB\`.issues
-        WHERE status IN ('open', 'in_progress')
-        AND updated_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $STALE_AGE_H HOUR)
-        AND priority > 1
-        AND issue_type != 'epic'
-        AND (
-            JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.expires_at')) IS NULL
-            OR JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.expires_at')) = ''
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM \`$DB\`.labels lbl
-            WHERE lbl.issue_id = \`$DB\`.issues.id
-            AND lbl.label IN (
-                'gc:extmsg-group',
-                'gc:extmsg-participant',
-                'gc:extmsg-binding',
-                'gc:extmsg-membership',
-                'gc:extmsg-transcript-state',
-                'gc:extmsg-transcript'
-            )
-        )
-        AND id NOT IN (
-            SELECT DISTINCT d.issue_id FROM \`$DB\`.dependencies d
-            INNER JOIN \`$DB\`.issues i ON d.depends_on_issue_id = i.id
-            WHERE i.status IN ('open', 'in_progress')
-            AND d.issue_id IS NOT NULL
-            UNION
-            SELECT DISTINCT d.depends_on_issue_id FROM \`$DB\`.dependencies d
-            INNER JOIN \`$DB\`.issues i ON d.issue_id = i.id
-            WHERE i.status IN ('open', 'in_progress')
-            AND d.depends_on_issue_id IS NOT NULL
-        )
-    "; then
+    # issues are counted as skipped, so in a rig scope the census count is
+    # all this step needs.
+    if [ "$SCOPE_KIND" != "city" ] && census_count stale_issues; then
+        if [ -z "$DRY_RUN" ]; then
+            TOTAL_STALE_ISSUES_SKIPPED=$((TOTAL_STALE_ISSUES_SKIPPED + CENSUS_RESULT))
+        fi
+    elif ! census_none stale_issues &&
+        get_sql_rows "stale issue" "$(stale_issue_query "$DB" "id, CASE WHEN COALESCE(assignee, '') = '' THEN 'bare' ELSE 'force' END")"; then
         rows=$SQL_ROWS_RESULT
         count=$(count_lines "$rows")
         if [ "$count" -gt 0 ] && [ -z "$DRY_RUN" ]; then
@@ -1266,23 +1378,18 @@ reap_scope() {
     # Step 6a: anomaly check — stale open wisp count. Fresh workflow load can
     # legitimately exceed the threshold on busy cities; only old non-message
     # rows indicate a reaper leak.
-    if get_sql_count "stale open wisp anomaly" "
-        SELECT COUNT(*) FROM \`$DB\`.wisps
-        WHERE status IN ('open', 'hooked', 'in_progress')
-        AND issue_type NOT IN ('message')
-        AND created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL $MAX_AGE_H HOUR)
-    "; then
+    # The census count stands when this scope's Steps 1-2 closed no wisp.
+    if { [ "$((TOTAL_CLOSED_WISPS + TOTAL_WORKFLOW_ROOTS_CLOSED))" -eq "$wisps_closed_before" ] &&
+        census_count stale_wisps && SQL_COUNT_RESULT=$CENSUS_RESULT; } ||
+        get_sql_count "stale open wisp anomaly" "$(stale_wisp_count_query "$DB")"; then
         if [ "$SQL_COUNT_RESULT" -gt "$ALERT_THRESHOLD" ]; then
             scope_anomaly "$SQL_COUNT_RESULT stale open wisps (threshold: $ALERT_THRESHOLD, age: ${MAX_AGE})"
         fi
     fi
 
     # Step 6b: mail-wisp backlog count, observed separately from reapable wisps.
-    if get_sql_count "open mail wisp" "
-        SELECT COUNT(*) FROM \`$DB\`.wisps
-        WHERE status IN ('open', 'hooked', 'in_progress')
-        AND issue_type = 'message'
-    "; then
+    if { census_count mail_wisps && SQL_COUNT_RESULT=$CENSUS_RESULT; } ||
+        get_sql_count "open mail wisp" "$(mail_wisp_count_query "$DB")"; then
         TOTAL_MAIL_WISPS=$((TOTAL_MAIL_WISPS + SQL_COUNT_RESULT))
         if [ "$MAIL_ALERT_THRESHOLD" -gt 0 ] && [ "$SQL_COUNT_RESULT" -gt "$MAIL_ALERT_THRESHOLD" ]; then
             scope_anomaly "$SQL_COUNT_RESULT open mail-wisps (mail threshold: $MAIL_ALERT_THRESHOLD)"
@@ -1299,6 +1406,9 @@ reap_scope_purge() {
     local batches=0
     local purge_args=(purge "$PURGE_PLANE_FLAG" --older-than "$PURGE_AGE" --json)
 
+    # With no closed row past the cutoff the purge has nothing to delete, so
+    # neither it nor the op-row guard that protects what it deletes runs.
+    census_none purge_candidates && return 0
     if ! op_rows_guard purge; then
         op_rows_hold_back purge
         return 0
@@ -1368,13 +1478,15 @@ reap_scope_purge() {
 }
 
 # Scopes are resolved first so that scopes sharing one database (a rig bound
-# to the city store) are reaped once, with every sharing rig's store ref.
-# A scope bd cannot reach is recorded and skipped; the others still run. A
-# scope bd reaches but serves no SQL is skipped without an anomaly.
+# to the city store) are reaped once, with every sharing rig's store ref,
+# and so that the databases one server serves are counted together by the
+# store census. A scope bd cannot reach is recorded and skipped; the others
+# still run. A scope bd reaches but serves no SQL is skipped without an
+# anomaly. SCOPE_TABLE rows are <database>|<city|rig>|<rig>|<server>.
 SCOPE_TABLE=""
 resolve_scope_row() {
     scope_select "$@"
-    if ! scope_resolve_db; then
+    if ! scope_resolve_db_and_server; then
         if [ "$SCOPE_NOT_BD" -eq 1 ]; then
             echo "reaper: $SCOPE_LABEL is not a bd bead store; nothing to reap there"
             order_outcome_scope_skipped "$SCOPE_LABEL" "not a bd bead store"
@@ -1389,7 +1501,7 @@ resolve_scope_row() {
         order_outcome_scope_skipped "$SCOPE_LABEL" "bead store unreachable"
         return 0
     fi
-    SCOPE_TABLE="${SCOPE_TABLE}${SCOPE_DB}|${SCOPE_KIND}|${SCOPE_RIG}
+    SCOPE_TABLE="${SCOPE_TABLE}${SCOPE_DB}|${SCOPE_KIND}|${SCOPE_RIG}|${SCOPE_SERVER}
 "
 }
 
@@ -1407,17 +1519,169 @@ fi
 # SCOPE_RIG_REFS lists 'rig:<name>' store refs (SQL literals) of every rig
 # scope served by the database being reaped.
 SCOPE_RIG_REFS=""
-while IFS= read -r scope_db; do
-    [ -n "$scope_db" ] || continue
-    rows=$(printf '%s' "$SCOPE_TABLE" | awk -F'|' -v db="$scope_db" '$1 == db')
+
+# scope_select_db <database> makes current the scope that reaps <database>:
+# the city when the city scope is served by it, else the first rig it serves,
+# with SCOPE_RIG_REFS naming every rig scope it serves.
+scope_select_db() {
+    local rows
+    rows=$(printf '%s' "$SCOPE_TABLE" | awk -F'|' -v db="$1" '$1 == db')
     SCOPE_RIG_REFS=$(printf '%s\n' "$rows" | awk -F'|' '$2 == "rig" && $3 ~ /^[A-Za-z0-9_.-]+$/ { printf "%s'"'"'rig:%s'"'"'", sep, $3; sep=", " }')
     if printf '%s\n' "$rows" | awk -F'|' '$2 == "city" { found=1 } END { exit found ? 0 : 1 }'; then
         scope_select city
-        CITY_DB="$scope_db"
     else
         scope_select rig "$(printf '%s\n' "$rows" | awk -F'|' 'NR == 1 { print $3 }')"
     fi
-    SCOPE_DB="$scope_db"
+    SCOPE_DB="$1"
+}
+
+# Store census. Every step of reap_scope starts with a selection, and in
+# most runs most scopes have nothing to select. The census reads every step's
+# count for every database one server serves in one query, so a scope runs a
+# step's own selection or verb only when the census counted something for it.
+# A query is split only to stay under GC_REAPER_CENSUS_MAX_BYTES, since bd
+# takes it as one argument. A scope with no census reading (its server did
+# not say who it is, its database is named under two servers, or its census
+# failed or came back unreadable) runs every step's selection as before.
+# Counts are read once, before the first scope is reaped: a candidate that
+# appears later in the run is reaped by the next run, and a step whose count
+# an earlier step changes (6a after Steps 1-2 closed wisps) asks again.
+# GC_REAPER_STORE_CENSUS=0 turns the census off.
+STORE_CENSUS="${GC_REAPER_STORE_CENSUS:-1}"
+CENSUS_MAX_BYTES="${GC_REAPER_CENSUS_MAX_BYTES:-100000}"
+case "$CENSUS_MAX_BYTES" in ''|*[!0-9]*|0) CENSUS_MAX_BYTES=100000 ;; esac
+CENSUS_COLUMNS="stale_wisps wisp_root_store_ref_skipped wisp_root_candidates issue_root_store_ref_skipped issue_root_candidates purge_candidates nudge_unparseable nudge_expired stale_issues mail_wisps"
+# CENSUS_TABLE holds the census's CSV rows: the database, then one count per
+# CENSUS_COLUMNS entry (-1 for a count the census could not express).
+CENSUS_TABLE=""
+CENSUS_RESULT=""
+CENSUS_SERVER=""
+CENSUS_CHUNK=""
+CENSUS_CHUNK_DBS=""
+
+# census_count <column> sets CENSUS_RESULT to the census's <column> count for
+# the current scope's database and succeeds, or fails when the census has no
+# reading of it.
+census_count() {
+    CENSUS_RESULT=""
+    [ -n "$CENSUS_TABLE" ] || return 1
+    CENSUS_RESULT=$(printf '%s' "$CENSUS_TABLE" | awk -F, -v db="$SCOPE_DB" -v col="$1" -v cols="$CENSUS_COLUMNS" '
+        BEGIN { n = split(cols, c, " "); for (i = 1; i <= n; i++) if (c[i] == col) at = i + 1 }
+        at && $1 == db { print $at; exit }')
+    [[ "$CENSUS_RESULT" =~ ^[0-9]+$ ]]
+}
+
+# census_none <column> reports whether the census counted nothing in
+# <column> for the current scope's database. With no reading it is false, so
+# the step runs.
+census_none() {
+    census_count "$1" && [ "$CENSUS_RESULT" -eq 0 ]
+}
+
+# census_select prints the census query's row for the current scope's
+# database: the counts of the selections reap_scope runs there, in
+# CENSUS_COLUMNS order.
+census_select() {
+    local db="$SCOPE_DB"
+    local purge
+    purge=$(purge_candidate_count_query "$db")
+    if [ -n "$purge" ]; then
+        purge="($purge)"
+    else
+        purge="-1"
+    fi
+    cat <<SQL
+SELECT '$db' AS db,
+    ($(stale_wisp_count_query "$db")) AS stale_wisps,
+    wisp_roots.skipped AS wisp_root_store_ref_skipped,
+    wisp_roots.candidates AS wisp_root_candidates,
+    issue_roots.skipped AS issue_root_store_ref_skipped,
+    issue_roots.candidates AS issue_root_candidates,
+    $purge AS purge_candidates,
+    ($(nudge_unparseable_query "$db" "COUNT(*)")) AS nudge_unparseable,
+    ($(nudge_expired_query "$db" "COUNT(*)")) AS nudge_expired,
+    ($(stale_issue_query "$db" "COUNT(*)")) AS stale_issues,
+    ($(mail_wisp_count_query "$db")) AS mail_wisps
+FROM ($(workflow_root_census_query "$db" "workflow_wisp_root_candidates" "wisps" "w" "'message'")) wisp_roots
+CROSS JOIN ($(workflow_root_census_query "$db" "workflow_issue_root_candidates" "issues" "i" "'message', 'epic'")) issue_roots
+SQL
+}
+
+# census_flush sends the census query collected for CENSUS_CHUNK_DBS through
+# the first of their scopes and keeps its rows when every row reads as a
+# database of the chunk and its counts. A census that fails or reads wrong
+# keeps nothing, and those scopes run every selection themselves.
+census_flush() {
+    local out
+    local err_file
+    local rows
+    local first="${CENSUS_CHUNK_DBS%% *}"
+    local header="db,${CENSUS_COLUMNS// /,}"
+
+    [ -n "$CENSUS_CHUNK" ] || return 0
+    scope_select_db "$first"
+    err_file=$(mktemp)
+    if ! out=$(scope_sql_read csv "$CENSUS_CHUNK" 2>"$err_file"); then
+        echo "reaper: store census of $CENSUS_SERVER ($CENSUS_CHUNK_DBS) failed; those scopes run every selection themselves: $(sanitize_output "$(cat "$err_file" 2>/dev/null) $out")"
+    else
+        rows=$(printf '%s\n' "$out" | tr -d '\r' | sed '/^[[:space:]]*$/d')
+        if [ "$(printf '%s\n' "$rows" | head -n 1)" != "$header" ] ||
+            ! printf '%s\n' "$rows" | tail -n +2 | awk -F, -v n="$(( $(printf '%s' "$CENSUS_COLUMNS" | wc -w) + 1 ))" -v dbs=" $CENSUS_CHUNK_DBS " '
+                NF != n || index(dbs, " " $1 " ") == 0 || seen[$1]++ { bad = 1; exit }
+                { for (i = 2; i <= NF; i++) if ($i !~ /^-?[0-9]+$/) { bad = 1; exit } }
+                END { exit bad }'; then
+            echo "reaper: store census of $CENSUS_SERVER ($CENSUS_CHUNK_DBS) returned an unreadable result; those scopes run every selection themselves: $(sanitize_output "$out")"
+        else
+            CENSUS_TABLE="${CENSUS_TABLE}$(printf '%s\n' "$rows" | tail -n +2)
+"
+        fi
+    fi
+    rm -f "$err_file"
+    CENSUS_CHUNK=""
+    CENSUS_CHUNK_DBS=""
+}
+
+# run_store_census reads the census of every server that served a resolved
+# scope, one query per server and size cap, into CENSUS_TABLE.
+run_store_census() {
+    local server
+    local db
+    local part
+
+    [ "$STORE_CENSUS" != "0" ] || return 0
+    while IFS= read -r server; do
+        [ -n "$server" ] || continue
+        CENSUS_SERVER="$server"
+        CENSUS_CHUNK=""
+        CENSUS_CHUNK_DBS=""
+        while IFS= read -r db; do
+            [ -n "$db" ] || continue
+            scope_select_db "$db"
+            part=$(census_select)
+            if [ -n "$CENSUS_CHUNK" ] && [ $(( ${#CENSUS_CHUNK} + ${#part} + 11 )) -gt "$CENSUS_MAX_BYTES" ]; then
+                census_flush
+            fi
+            CENSUS_CHUNK="${CENSUS_CHUNK:+$CENSUS_CHUNK
+UNION ALL
+}$part"
+            CENSUS_CHUNK_DBS="${CENSUS_CHUNK_DBS:+$CENSUS_CHUNK_DBS }$db"
+        done < <(printf '%s' "$SCOPE_TABLE" | awk -F'|' -v s="$server" '
+            ($1 in srv) && srv[$1] != $4 { split_db[$1] = 1 }
+            { srv[$1] = $4 }
+            $4 == s && !listed[$1]++ { order[++n] = $1 }
+            END { for (i = 1; i <= n; i++) if (!(order[i] in split_db)) print order[i] }')
+        census_flush
+    done < <(printf '%s' "$SCOPE_TABLE" | awk -F'|' '$4 != "" && !seen[$4]++ { print $4 }')
+}
+
+run_store_census
+
+while IFS= read -r scope_db; do
+    [ -n "$scope_db" ] || continue
+    scope_select_db "$scope_db"
+    if [ "$SCOPE_KIND" = "city" ]; then
+        CITY_DB="$scope_db"
+    fi
     if run_budget_exhausted; then
         budget_skipped "$SCOPE_LABEL" all "run budget exhausted before this scope"
         continue
