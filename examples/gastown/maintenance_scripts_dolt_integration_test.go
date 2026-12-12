@@ -16,6 +16,10 @@ import (
 )
 
 func TestReaperWorkflowRootCleanupRealDoltSemantics(t *testing.T) {
+	forEachReaperCensusMode(t, reaperWorkflowRootCleanupRealDoltSemantics)
+}
+
+func reaperWorkflowRootCleanupRealDoltSemantics(t *testing.T, census reaperCensusMode) {
 	doltPath, err := exec.LookPath("dolt")
 	if err != nil {
 		t.Skipf("dolt not found: %v", err)
@@ -78,7 +82,12 @@ exit 0
 		"GC_REAPER_WORKFLOW_ROOT_CENSUS_START": "1",
 		"PATH":                                 binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
-	runScript(t, coreScriptPath("reaper.sh"), env)
+	census.apply(env)
+	reaperOut, err := runScriptResult(t, coreScriptPath("reaper.sh"), env)
+	if err != nil {
+		t.Fatalf("reaper.sh failed: %v\n%s", err, reaperOut)
+	}
+	census.requireRead(t, reaperOut)
 
 	bdData, err := os.ReadFile(bdLog)
 	if err != nil {
@@ -124,6 +133,54 @@ exit 0
 	requireMaintenanceStatuses(t, rigIssueStatuses, map[string]string{
 		"rig-issue-preserve": "open",
 	})
+}
+
+// reaperCensusMode says whether a real-Dolt reaper test runs with the store
+// census: then the fake gc route names one server for every scope, so the
+// reaper reads every step's count for all of its databases in one query
+// and runs only the selections that count something.
+type reaperCensusMode struct {
+	on  bool
+	log string
+}
+
+// forEachReaperCensusMode runs a real-Dolt reaper test once with every scope
+// running its own selections and once with the store census; both must leave
+// the store in the same end state.
+func forEachReaperCensusMode(t *testing.T, run func(t *testing.T, census reaperCensusMode)) {
+	t.Run("per-scope selections", func(t *testing.T) {
+		run(t, reaperCensusMode{})
+	})
+	t.Run("store census", func(t *testing.T) {
+		run(t, reaperCensusMode{on: true, log: filepath.Join(t.TempDir(), "gc.log")})
+	})
+}
+
+func (m reaperCensusMode) apply(env map[string]string) {
+	if !m.on {
+		return
+	}
+	env["FAKE_SCOPE_SERVER"] = "maintenance-dolt:3306"
+	env["GC_CALL_LOG"] = m.log
+}
+
+// requireRead fails the test unless the reaper read the store census, when
+// it is on.
+func (m reaperCensusMode) requireRead(t *testing.T, reaperOut []byte) {
+	t.Helper()
+	if !m.on {
+		return
+	}
+	if strings.Contains(string(reaperOut), "store census of") {
+		t.Fatalf("reaper could not read the store census on real Dolt:\n%s", reaperOut)
+	}
+	data, err := os.ReadFile(m.log)
+	if err != nil {
+		t.Fatalf("ReadFile(gc log): %v", err)
+	}
+	if !strings.Contains(string(data), "AS stale_wisps") {
+		t.Fatalf("reaper sent no store census query:\n%s", data)
+	}
 }
 
 // writeRealDoltBdDouble installs a bd double that applies the verbs the
@@ -441,6 +498,10 @@ func requireMaintenanceStatuses(t *testing.T, got map[string]string, want map[st
 // database must not change which rows are stale candidates, and the query
 // must not fail for rig databases either.
 func TestReaperStaleIssueCloseSkipsDurableExtmsgRecordsRealDolt(t *testing.T) {
+	forEachReaperCensusMode(t, reaperStaleIssueCloseSkipsDurableExtmsgRecordsRealDolt)
+}
+
+func reaperStaleIssueCloseSkipsDurableExtmsgRecordsRealDolt(t *testing.T, census reaperCensusMode) {
 	doltPath, err := exec.LookPath("dolt")
 	if err != nil {
 		t.Skipf("dolt not found: %v", err)
@@ -548,10 +609,12 @@ exit 0
 		"FAKE_SCOPE_DBS":     "city=citydb rig:my-rig=my-rig",
 		"PATH":               binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
+	census.apply(env)
 	reaperOut, err := runScriptResult(t, coreScriptPath("reaper.sh"), env)
 	if err != nil {
 		t.Fatalf("reaper.sh failed: %v\n%s", err, reaperOut)
 	}
+	census.requireRead(t, reaperOut)
 
 	escalateData, err := os.ReadFile(escalateLog)
 	if err != nil && !os.IsNotExist(err) {
@@ -594,6 +657,10 @@ exit 0
 }
 
 func TestReaperAgeGatesUseUTCUnderNonUTCServerRealDolt(t *testing.T) {
+	forEachReaperCensusMode(t, reaperAgeGatesUseUTCUnderNonUTCServerRealDolt)
+}
+
+func reaperAgeGatesUseUTCUnderNonUTCServerRealDolt(t *testing.T, census reaperCensusMode) {
 	doltPath, err := exec.LookPath("dolt")
 	if err != nil {
 		t.Skipf("dolt not found: %v", err)
@@ -651,10 +718,12 @@ exit 0
 		"FAKE_SCOPE_DBS":            "city=citydb",
 		"PATH":                      binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
+	census.apply(env)
 	reaperOut, err := runScriptResult(t, coreScriptPath("reaper.sh"), env)
 	if err != nil {
 		t.Fatalf("reaper.sh failed: %v\n%s", err, reaperOut)
 	}
+	census.requireRead(t, reaperOut)
 
 	requireMaintenanceStatuses(t, queryMaintenanceStatusByID(t, doltPath, port, "citydb", "issues"), map[string]string{
 		"past-age":   "closed",

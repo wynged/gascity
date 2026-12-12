@@ -923,7 +923,7 @@ infrastructure rows (from before the split) is refused. Re-run it with
 `gc bd import <file> --skip-infra` to import only the work rows, because the
 class binding already holds the live infrastructure state.
 
-`jsonl-export` (every 15 minutes) and `reaper` (every 30 minutes) ship in
+`jsonl-export` (every 15 minutes) and `reaper` (hourly) ship in
 the core pack, so they are active in every city by default — including
 cities that previously ran them only via the opt-in gastown maintenance
 pack. Both reach every bead store through `gc bd`, so they work the same on

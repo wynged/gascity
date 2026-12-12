@@ -23,6 +23,7 @@ SCOPE_KIND=""
 SCOPE_RIG=""
 SCOPE_LABEL=""
 SCOPE_DB=""
+SCOPE_SERVER=""
 SCOPE_LAST_ERROR=""
 # SCOPE_NOT_BD is 1 when gc reports that the scope's beads provider is not bd
 # (a file- or exec-backed store): there is nothing for these orders to do
@@ -133,6 +134,66 @@ scope_resolve_db() {
             ;;
     esac
     SCOPE_DB="$db"
+}
+
+# SCOPE_SERVER is "<hostname>:<port>" of the SQL server behind the current
+# scope, as scope_resolve_db_and_server read it, or empty when the store did
+# not say. Scopes with the same SCOPE_SERVER are databases of one server, so
+# one query from any of them can read all of them.
+SCOPE_SERVER=""
+
+# scope_resolve_db_and_server is scope_resolve_db that also asks, in the same
+# query, which server serves the scope (SCOPE_SERVER). A store that answers
+# the database but no usable server identity leaves SCOPE_SERVER empty; one
+# that refuses the identity query outright is asked again through
+# scope_resolve_db, so the database resolves wherever scope_resolve_db's does.
+scope_resolve_db_and_server() {
+    local out
+    local line
+    local db
+    local server
+    local err_file
+    SCOPE_SERVER=""
+    SCOPE_DB=""
+    SCOPE_LAST_ERROR=""
+    SCOPE_NOT_BD=0
+    SCOPE_SQL_UNSUPPORTED=0
+    err_file=$(mktemp)
+    if ! out=$(scope_sql_read csv "SELECT DATABASE(), CONCAT(@@hostname, ':', @@port)" 2>"$err_file"); then
+        out="$(cat "$err_file" 2>/dev/null) $out"
+        rm -f "$err_file"
+        case "$out" in
+            *"only supported for bd-backed beads providers"*)
+                SCOPE_LAST_ERROR="$out"
+                SCOPE_NOT_BD=1
+                return 1
+                ;;
+            *"sql' is not yet supported in embedded mode"*)
+                SCOPE_LAST_ERROR="$out"
+                SCOPE_SQL_UNSUPPORTED=1
+                return 1
+                ;;
+        esac
+        scope_resolve_db
+        return
+    fi
+    rm -f "$err_file"
+    line=$(printf '%s\n' "$out" | tail -n 1 | tr -d '\r')
+    db="${line%%,*}"
+    server=""
+    if [ "$db" != "$line" ]; then
+        server="${line#*,}"
+    fi
+    case "$db" in
+        '' | *[!A-Za-z0-9_-]* | -*)
+            SCOPE_LAST_ERROR="bd reported an unusable database name: $db"
+            return 1
+            ;;
+    esac
+    SCOPE_DB="$db"
+    if [[ "$server" =~ ^[A-Za-z0-9._-]+:[1-9][0-9]*$ ]]; then
+        SCOPE_SERVER="$server"
+    fi
 }
 
 # scope_bd_each_chunk <chunk-size> <ids-file> <verb> [flags...] runs

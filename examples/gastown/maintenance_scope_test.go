@@ -1510,3 +1510,229 @@ func maintenanceDoneSummaries(gcLog string) []string {
 	}
 	return summaries
 }
+
+// reaperCensusHeader is the header of the reaper's store census rows.
+const reaperCensusHeader = "db,stale_wisps,wisp_root_store_ref_skipped,wisp_root_candidates,issue_root_store_ref_skipped,issue_root_candidates,purge_candidates,nudge_unparseable,nudge_expired,stale_issues,mail_wisps"
+
+// reaperCensusCase is a dolt stub case arm answering the reaper's store
+// census: the header, then each given row whose database the query names.
+func reaperCensusCase(rows ...string) string {
+	return `
+  *"AS stale_wisps"*)
+    printf '%s\n' '` + reaperCensusHeader + `'
+    for row in ` + strings.Join(rows, " ") + `; do
+      case "$*" in
+        *"'${row%%,*}' AS db"*) printf '%s\n' "$row" ;;
+      esac
+    done
+    ;;`
+}
+
+// censusFixture is a scope fixture of a city and rigs api and web, whose
+// databases (beads, apidb, webdb) one server serves.
+func censusFixture(t *testing.T, storeCases string) scopeFixture {
+	t.Helper()
+	f := newScopeFixture(t, storeCases)
+	f.env["FAKE_RIG_LIST_JSON"] = `{"rigs":[{"name":"api","hq":false},{"name":"web","hq":false}]}`
+	f.env["FAKE_SCOPE_DBS"] = "rig:api=apidb rig:web=webdb"
+	f.env["FAKE_SCOPE_SERVER"] = "store-a:3307"
+	return f
+}
+
+// doltLogEntries splits a dolt stub log into its calls; a query's newlines
+// stay inside its entry.
+func doltLogEntries(doltLog string) []string {
+	return regexp.MustCompile(`(?m)^(city|rig:[a-z]+)\|`).Split(doltLog, -1)
+}
+
+// censusQueries returns the store census queries in a dolt stub log, one
+// entry per query.
+func censusQueries(doltLog string) []string {
+	var queries []string
+	for _, part := range doltLogEntries(doltLog) {
+		if strings.Contains(part, "AS stale_wisps") {
+			queries = append(queries, part)
+		}
+	}
+	return queries
+}
+
+func TestReaperStoreCensusReadsEveryDatabaseOfAServerInOneQuery(t *testing.T) {
+	f := censusFixture(t, reaperCensusCase(
+		"beads,0,0,0,0,0,0,0,0,0,2",
+		"apidb,0,0,0,0,0,0,0,0,0,2",
+		"webdb,0,0,0,0,0,0,0,0,0,2",
+	))
+	out := f.runReaper(t)
+
+	doltLog := f.read(t, f.doltLog)
+	queries := censusQueries(doltLog)
+	if len(queries) != 1 {
+		t.Fatalf("got %d store census queries, want 1:\n%s", len(queries), doltLog)
+	}
+	for _, db := range []string{"beads", "apidb", "webdb"} {
+		if !strings.Contains(queries[0], "'"+db+"' AS db") {
+			t.Fatalf("store census does not count %s:\n%s", db, queries[0])
+		}
+	}
+	// With every count zero, no scope runs a selection of its own: the
+	// census and the city's session-prune count are the only reads.
+	for _, part := range doltLogEntries(doltLog) {
+		if strings.TrimSpace(part) == "" || strings.Contains(part, "AS stale_wisps") || strings.Contains(part, "session_prune_candidates") {
+			continue
+		}
+		t.Fatalf("a scope ran its own selection although the census counted nothing:\n%s", part)
+	}
+	if bdLog := f.read(t, f.bdLog); strings.Contains(bdLog, "purge") {
+		t.Fatalf("reaper purged although the census counted no closed wisp past the cutoff:\n%s", bdLog)
+	}
+	for _, want := range []string{"scopes:3", "mail_wisps:6", "stale_wisps:0"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("summary missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "store census of") {
+		t.Fatalf("store census was not read:\n%s", out)
+	}
+}
+
+func TestReaperStoreCensusRunsOnlyTheStepsItCounted(t *testing.T) {
+	f := censusFixture(t, reaperCensusCase(
+		"beads,0,0,0,0,0,0,0,0,0,0",
+		"apidb,0,0,0,0,0,4,0,1,3,0",
+		"webdb,0,0,0,0,0,0,0,0,0,0",
+	)+`
+  *"lbl.label = 'gc:nudge'"*"< UTC_TIMESTAMP()"*)
+    printf 'id\napi-nudge\n'
+    ;;`)
+	f.env["BD_PURGE_COUNT"] = "4"
+	out := f.runReaper(t)
+
+	gcLog := f.read(t, f.gcLog)
+	if !strings.Contains(gcLog, "bd --city "+f.cityDir+" --rig api close api-nudge --reason ttl:expired by reaper") {
+		t.Fatalf("reaper did not close the expired nudge the census counted in rig:api:\n%s", gcLog)
+	}
+	bdLog := f.read(t, f.bdLog)
+	if !strings.Contains(bdLog, "scope=rig:api args=purge --wisps-plane") {
+		t.Fatalf("reaper did not purge rig:api, where the census counted closed wisps:\n%s", bdLog)
+	}
+	for _, scope := range []string{"scope=city args=purge", "scope=rig:web args=purge"} {
+		if strings.Contains(bdLog, scope) {
+			t.Fatalf("reaper purged a scope the census counted nothing in (%s):\n%s", scope, bdLog)
+		}
+	}
+	doltLog := f.read(t, f.doltLog)
+	if strings.Contains(doltLog, "THEN 'bare' ELSE 'force' END") {
+		t.Fatalf("a rig scope selected its stale issues although the census count is all it reports:\n%s", doltLog)
+	}
+	for _, want := range []string{"expired:1", "purged:4", "skipped_non_city_issues:3"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("summary missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestReaperRunsEverySelectionWithoutAReadableStoreCensus(t *testing.T) {
+	baseline := censusFixture(t, "")
+	delete(baseline.env, "FAKE_SCOPE_SERVER")
+	baseline.runReaper(t)
+	want := censusFreeBdCalls(baseline.read(t, baseline.gcLog), baseline.cityDir)
+
+	cases := []struct {
+		name     string
+		cases    string
+		env      map[string]string
+		reported string
+	}{
+		{"unreadable", "", nil, "returned an unreadable result"},
+		{"failed", `
+  *"AS stale_wisps"*)
+    echo 'census refused' >&2
+    exit 1
+    ;;`, nil, "failed"},
+		{"row for a database outside the query", `
+  *"AS stale_wisps"*)
+    printf '%s\n' '` + reaperCensusHeader + `' 'beads,0,0,0,0,0,0,0,0,0,0' 'strangerdb,0,0,0,0,0,0,0,0,0,0'
+    ;;`, nil, "returned an unreadable result"},
+		{"count that is not a number", reaperCensusCase(
+			"beads,0,0,0,0,0,0,0,0,0,0",
+			"apidb,0,0,0,0,0,0,0,0,0,x",
+			"webdb,0,0,0,0,0,0,0,0,0,0",
+		), nil, "returned an unreadable result"},
+		{"turned off", reaperCensusCase(
+			"beads,0,0,0,0,0,0,0,0,0,0",
+			"apidb,0,0,0,0,0,0,0,0,0,0",
+			"webdb,0,0,0,0,0,0,0,0,0,0",
+		), map[string]string{"GC_REAPER_STORE_CENSUS": "0"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := censusFixture(t, tc.cases)
+			for k, v := range tc.env {
+				f.env[k] = v
+			}
+			out := f.runReaper(t)
+			if tc.reported == "" {
+				if queries := censusQueries(f.read(t, f.doltLog)); len(queries) != 0 || strings.Contains(out, "store census of") {
+					t.Fatalf("reaper read a store census that is turned off:\n%s", out)
+				}
+			} else if !strings.Contains(out, "reaper: store census of store-a:3307 (beads apidb webdb) "+tc.reported) {
+				t.Fatalf("reaper did not report that the store census %s:\n%s", tc.reported, out)
+			}
+			got := censusFreeBdCalls(f.read(t, f.gcLog), f.cityDir)
+			if got != want {
+				t.Fatalf("without a census reading the reaper sent different bd calls:\n--- got\n%s\n--- want\n%s", got, want)
+			}
+		})
+	}
+}
+
+// censusFreeBdCalls is normalizedBdCalls without the store census query.
+func censusFreeBdCalls(log, cityDir string) string {
+	var lines []string
+	for _, line := range strings.Split(normalizedBdCalls(log, cityDir), "\n") {
+		if strings.Contains(line, " AS db,") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func TestReaperStoreCensusLeavesOutADatabaseNamedUnderTwoServers(t *testing.T) {
+	f := censusFixture(t, reaperCensusCase(
+		"beads,0,0,0,0,0,0,0,0,0,0",
+		"webdb,0,0,0,0,0,0,0,0,0,0",
+	))
+	f.env["FAKE_SCOPE_DBS"] = "rig:api=beads rig:web=webdb"
+	f.env["FAKE_SCOPE_SERVERS"] = "city=store-a:1 rig:api=store-b:2 rig:web=store-a:1"
+	f.runReaper(t)
+
+	queries := censusQueries(f.read(t, f.doltLog))
+	if len(queries) != 1 || !strings.Contains(queries[0], "'webdb' AS db") || strings.Contains(queries[0], "'beads' AS db") {
+		t.Fatalf("store census queries = %q, want one counting webdb and not beads, which two servers name", queries)
+	}
+}
+
+func TestReaperSplitsTheStoreCensusUnderItsByteCap(t *testing.T) {
+	f := censusFixture(t, reaperCensusCase(
+		"beads,0,0,0,0,0,0,0,0,0,0",
+		"apidb,0,0,0,0,0,0,0,0,0,0",
+		"webdb,0,0,0,0,0,0,0,0,0,0",
+	))
+	f.env["GC_REAPER_CENSUS_MAX_BYTES"] = "1"
+	out := f.runReaper(t)
+
+	queries := censusQueries(f.read(t, f.doltLog))
+	if len(queries) != 3 {
+		t.Fatalf("got %d store census queries under a 1-byte cap, want one per database:\n%q", len(queries), queries)
+	}
+	for _, q := range queries {
+		if strings.Count(q, " AS db,") != 1 {
+			t.Fatalf("a capped census query counts more than one database:\n%s", q)
+		}
+	}
+	if strings.Contains(out, "store census of") {
+		t.Fatalf("a capped store census was not read:\n%s", out)
+	}
+}
