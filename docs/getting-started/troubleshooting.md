@@ -949,7 +949,8 @@ honors `types.retained` (its `bd purge --help` and `bd prune --help` name the
 setting) and the store's database names `op` there. Every writer of the store
 must run such a bd first; then set it with
 `gc bd config set types.retained op` (add `--rig <name>` for a rig store).
-Until then each run records the skipped step in its `order.skipped` event, and
+Until then each run that has something to purge or prune records the skipped
+step in its `order.skipped` event, and
 `gc doctor`'s `ops-recording` check warns about the store.
 
 ### Local-only vs push mode

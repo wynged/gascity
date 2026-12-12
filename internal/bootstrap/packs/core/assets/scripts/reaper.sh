@@ -1544,7 +1544,8 @@ scope_select_db() {
 # not say who it is, its database is named under two servers, or its census
 # failed or came back unreadable) runs every step's selection as before.
 # Counts are read once, before the first scope is reaped: a candidate that
-# appears later in the run is reaped by the next run, and a step whose count
+# appears later in the run is reaped by the next run (so is a stale issue
+# that Step 2 releases by closing its workflow root), and a step whose count
 # an earlier step changes (6a after Steps 1-2 closed wisps) asks again.
 # GC_REAPER_STORE_CENSUS=0 turns the census off.
 STORE_CENSUS="${GC_REAPER_STORE_CENSUS:-1}"
