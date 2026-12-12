@@ -38,6 +38,11 @@ var beadUpdateDescription = fmt.Sprintf("Applies the update. When it changes the
 // so the same request returns the same page on every call and a truncated
 // response always carries next_cursor for the remainder (#3208).
 func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (*ListOutput[beads.Bead], error) {
+	// A malformed filter is refused before the request waits or reads a store.
+	metadataEquals, metadataKeys, err := beadListMetadataFilter(input)
+	if err != nil {
+		return nil, err
+	}
 	bp := input.toBlockingParams()
 	blocking := bp.isBlocking()
 	if blocking {
@@ -114,16 +119,20 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 	// on the full-scan path so Total and ordering stay correct (the Count
 	// fallback contract from #3211), while a Counter-less GRAPH leg hydrates
 	// alone — see beadListBounding.
+	//
+	// has_metadata_key is not a ListQuery selector: it is applied to the rows a
+	// leg returns (below), which neither a store's Count nor its native LIMIT
+	// sees, so a request carrying it takes the full-scan path.
 	boundedMode := false
 	boundedFetch := 0
 	var boundedCounts map[int]int
 	var hydrateLegs map[int]bool
-	if input.All && len(assigneeTerms) == 1 {
+	if input.All && len(assigneeTerms) == 1 && len(metadataKeys) == 0 {
 		// limit+1: the seek boundary rides on each store query and is enforced
 		// Go-side, so a store returns only rows after the boundary — one extra
 		// row is the has-more signal (Counts are un-seeked totals and cannot tell).
 		boundedFetch = limit + 1
-		boundedMode, boundedCounts, hydrateLegs = beadListBounding(ctx, legs, assigneeTerms[0], input)
+		boundedMode, boundedCounts, hydrateLegs = beadListBounding(ctx, legs, assigneeTerms[0], metadataEquals, input)
 	}
 
 	// Bead ids are globally unique, so an id is one bead no matter how many legs
@@ -142,6 +151,7 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 				Type:          input.Type,
 				Label:         input.Label,
 				Assignee:      assignee,
+				Metadata:      metadataEquals,
 				IncludeClosed: input.All,
 				Live:          input.Status == "in_progress",
 				// Explicit sort: with SortDefault the CachingStore returns
@@ -223,6 +233,9 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 				boundedCounts[i] = len(list)
 			}
 			for _, b := range list {
+				if !beads.HasMetadataKeys(b, metadataKeys) {
+					continue
+				}
 				if boundedMode && !legBounded && seek != nil && !seek.After(b, beads.SortCreatedDesc) {
 					// A hydrated leg carries no store-side seek boundary (that is
 					// what made its row count the un-seeked total), so the page
@@ -280,6 +293,40 @@ func (s *Server) humaHandleBeadList(ctx context.Context, input *BeadListInput) (
 		CacheRefresh: freshness.refresh,
 		Body:         body,
 	}, nil
+}
+
+// beadListMetadataFilter parses the bead list's metadata filters: each
+// metadata=key=value into the ListQuery.Metadata map every store pushes down
+// and counts exactly, and each has_metadata_key into the keys
+// beads.HasMetadataKeys checks on the returned rows. An empty value is refused
+// rather than pushed: ListQuery.Metadata reads a missing key as "", so on some
+// stores key= would match every bead without the key. A key given two
+// different values can match nothing and is refused too.
+func beadListMetadataFilter(input *BeadListInput) (map[string]string, []string, error) {
+	var equals map[string]string
+	for _, field := range input.Metadata {
+		key, value, ok := strings.Cut(field, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || value == "" {
+			return nil, nil, apierr.InvalidRequest.Msg(fmt.Sprintf("metadata %q must be key=value with a non-empty key and value (has_metadata_key=key matches any non-empty value)", field))
+		}
+		if prev, seen := equals[key]; seen && prev != value {
+			return nil, nil, apierr.InvalidRequest.Msg(fmt.Sprintf("metadata key %q is given two values, %q and %q", key, prev, value))
+		}
+		if equals == nil {
+			equals = make(map[string]string, len(input.Metadata))
+		}
+		equals[key] = value
+	}
+	var keys []string
+	for _, key := range input.HasMetadataKey {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return nil, nil, apierr.InvalidRequest.Msg("has_metadata_key must name a key")
+		}
+		keys = append(keys, key)
+	}
+	return equals, keys, nil
 }
 
 // beadListSeek decodes the GET /v0/beads pagination cursor into a keyset seek
@@ -460,10 +507,10 @@ func beadListFanOut(st storeref.Stores, cityName, rig string) []beadListLeg {
 // federation exists for. When it can Count it is bounded like the rest; when it
 // cannot, only that leg hydrates and the caller takes its exact total from the
 // rows it returned.
-func beadListBounding(ctx context.Context, legs []beadListLeg, assignee string, input *BeadListInput) (on bool, counts map[int]int, hydrate map[int]bool) {
+func beadListBounding(ctx context.Context, legs []beadListLeg, assignee string, metadata map[string]string, input *BeadListInput) (on bool, counts map[int]int, hydrate map[int]bool) {
 	counts = make(map[int]int, len(legs))
 	for i, leg := range legs {
-		n, ok := beadListLegCount(ctx, leg.leg, assignee, input)
+		n, ok := beadListLegCount(ctx, leg.leg, assignee, metadata, input)
 		if ok {
 			counts[i] = n
 			continue
@@ -484,12 +531,12 @@ func beadListBounding(ctx context.Context, legs []beadListLeg, assignee string, 
 // (ErrCountUnsupported). The count is taken through the leg's strict reader,
 // as an unmarked count of the store was: the store's own Counter, which the
 // split-strict gate polices.
-func beadListLegCount(ctx context.Context, leg storeref.TypedLeg, assignee string, input *BeadListInput) (int, bool) {
+func beadListLegCount(ctx context.Context, leg storeref.TypedLeg, assignee string, metadata map[string]string, input *BeadListInput) (int, bool) {
 	counter, ok := beads.ReaderAs[beads.Counter](leg.Strict)
 	if !ok {
 		return 0, false
 	}
-	n, err := counter.Count(ctx, beadListCountQuery(assignee, input))
+	n, err := counter.Count(ctx, beadListCountQuery(assignee, metadata, input))
 	if err != nil {
 		return 0, false
 	}
@@ -501,12 +548,13 @@ func beadListLegCount(ctx context.Context, leg storeref.TypedLeg, assignee strin
 // Sort and Limit are omitted because they do not affect a count. The tier is
 // NOT omitted for the same reason: a count taken over a narrower tier than the
 // list it bounds advertises a Total the walk can never reach.
-func beadListCountQuery(assignee string, input *BeadListInput) beads.ListQuery {
+func beadListCountQuery(assignee string, metadata map[string]string, input *BeadListInput) beads.ListQuery {
 	q := beads.ListQuery{
 		Status:        input.Status,
 		Type:          input.Type,
 		Label:         input.Label,
 		Assignee:      assignee,
+		Metadata:      metadata,
 		IncludeClosed: input.All,
 		Live:          input.Status == "in_progress",
 		TierMode:      beads.FederatedReadTier,

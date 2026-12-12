@@ -342,7 +342,7 @@ func frozenBeadListLegCount(ctx context.Context, store beads.Store, assignee str
 	if !ok {
 		return 0, false
 	}
-	n, err := counter.Count(ctx, beadListCountQuery(assignee, input))
+	n, err := counter.Count(ctx, beadListCountQuery(assignee, nil, input))
 	if err != nil {
 		return 0, false
 	}

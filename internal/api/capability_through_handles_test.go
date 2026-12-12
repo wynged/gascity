@@ -97,7 +97,7 @@ func TestAPICapabilitiesReachTheStoreThroughAHandle(t *testing.T) {
 				t.Errorf("countBeadStoreRows = %d after %d counts (%v), want the Counter's 7", n, store.counts.Load(), err)
 			}
 			// huma_handlers_beads.go beadListLegCount: Counter.
-			if n, ok := beadListLegCount(ctx, testWorkLeg(t, wrap(store)), "", &BeadListInput{}); !ok || n != 7 {
+			if n, ok := beadListLegCount(ctx, testWorkLeg(t, wrap(store)), "", nil, &BeadListInput{}); !ok || n != 7 {
 				t.Errorf("beadListLegCount = %d, %v; want the Counter's 7", n, ok)
 			}
 			// handler_status.go statusReadyStoreWithTimeout: ContextReadyReader.

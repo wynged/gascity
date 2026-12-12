@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -258,6 +259,19 @@ func (q ListQuery) HasFilter() bool {
 		!q.CreatedBefore.IsZero() ||
 		!q.UpdatedBefore.IsZero() ||
 		q.SeekAfter != nil
+}
+
+// HasMetadataKeys reports whether b carries every key in keys with a non-empty
+// value (surrounding whitespace ignored), as a bare `gc ready --metadata-field
+// key` matches. ListQuery has no key-presence selector, so a reader that offers
+// one applies this to the rows a List returned.
+func HasMetadataKeys(b Bead, keys []string) bool {
+	for _, k := range keys {
+		if strings.TrimSpace(b.Metadata[k]) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // IncludesClosed reports whether the query may return closed beads.

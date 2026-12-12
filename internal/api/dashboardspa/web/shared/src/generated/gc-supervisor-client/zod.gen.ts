@@ -9916,7 +9916,9 @@ export const zGetV0CityByCityNameBeadsQuery = z.object({
     label: z.string().optional(),
     assignee: z.string().optional(),
     rig: z.string().optional(),
-    all: z.boolean().optional()
+    all: z.boolean().optional(),
+    metadata: z.array(z.string()).nullish(),
+    has_metadata_key: z.array(z.string()).nullish()
 });
 
 /**

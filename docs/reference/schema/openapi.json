@@ -37206,6 +37206,38 @@
               "description": "Include closed beads.",
               "type": "boolean"
             }
+          },
+          {
+            "description": "Require metadata key=value: the key present with exactly this non-empty value. Repeatable; every one must hold.",
+            "explode": true,
+            "in": "query",
+            "name": "metadata",
+            "schema": {
+              "description": "Require metadata key=value: the key present with exactly this non-empty value. Repeatable; every one must hold.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Require this metadata key to be present with a non-empty value. Repeatable; every one must hold.",
+            "explode": true,
+            "in": "query",
+            "name": "has_metadata_key",
+            "schema": {
+              "description": "Require this metadata key to be present with a non-empty value. Repeatable; every one must hold.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {

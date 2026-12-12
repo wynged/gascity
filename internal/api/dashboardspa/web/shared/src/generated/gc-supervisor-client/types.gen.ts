@@ -14243,6 +14243,14 @@ export type GetV0CityByCityNameBeadsData = {
          * Include closed beads.
          */
         all?: boolean;
+        /**
+         * Require metadata key=value: the key present with exactly this non-empty value. Repeatable; every one must hold.
+         */
+        metadata?: Array<string> | null;
+        /**
+         * Require this metadata key to be present with a non-empty value. Repeatable; every one must hold.
+         */
+        has_metadata_key?: Array<string> | null;
     };
     url: '/v0/city/{cityName}/beads';
 };
