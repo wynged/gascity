@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 // Per-domain Huma input/output types for the beads handler
@@ -24,6 +26,26 @@ type BeadListInput struct {
 	Assignee string `query:"assignee" required:"false" doc:"Filter by assignee."`
 	Rig      string `query:"rig" required:"false" doc:"Filter by rig."`
 	All      bool   `query:"all" required:"false" doc:"Include closed beads."`
+	// Metadata and HasMetadataKey are parsed by beadListMetadataFilter.
+	Metadata       []string `query:"metadata,explode" required:"false" doc:"Require metadata key=value: the key present with exactly this non-empty value. Repeatable; every one must hold."`
+	HasMetadataKey []string `query:"has_metadata_key,explode" required:"false" doc:"Require this metadata key to be present with a non-empty value. Repeatable; every one must hold."`
+}
+
+// Resolve reads the metadata filters from the raw query. Huma skips an
+// exploded array parameter whose first value is empty, so
+// has_metadata_key=&has_metadata_key=k would otherwise arrive as no filter at
+// all and list every bead; read raw, an empty value reaches
+// beadListMetadataFilter and is refused.
+//
+// Defining Resolve here shadows the embedded BlockingParam's, and Huma does
+// not look for resolvers inside an embedded field once the outer type has one,
+// so this calls it explicitly.
+func (i *BeadListInput) Resolve(ctx huma.Context, _ *huma.PathBuffer) []error {
+	u := ctx.URL()
+	q := u.Query()
+	i.Metadata = q["metadata"]
+	i.HasMetadataKey = q["has_metadata_key"]
+	return i.BlockingParam.Resolve(ctx)
 }
 
 // BeadReadyInput is the Huma input for GET /v0/city/{cityName}/beads/ready.

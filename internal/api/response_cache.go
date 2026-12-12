@@ -139,6 +139,12 @@ func collectCacheKeyParts(v reflect.Value, parts *[]string) {
 		if fv.IsZero() {
 			continue
 		}
+		if fv.Kind() == reflect.Slice {
+			// %q keeps a repeatable parameter's elements apart: under %v,
+			// ["a b"] and ["a", "b"] would share a key.
+			*parts = append(*parts, fmt.Sprintf("%s=%q", tagName, fv.Interface()))
+			continue
+		}
 		*parts = append(*parts, fmt.Sprintf("%s=%v", tagName, fv.Interface()))
 	}
 }

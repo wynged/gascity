@@ -437,7 +437,7 @@ func TestWorkLegCountsReadStrict(t *testing.T) {
 		t.Fatal("control: a count through the leg's federated reader does not declare the federated role")
 	}
 	for name, count := range map[string]func(){
-		"beadListLegCount":       func() { beadListLegCount(t.Context(), leg, "", &BeadListInput{All: true}) },
+		"beadListLegCount":       func() { beadListLegCount(t.Context(), leg, "", nil, &BeadListInput{All: true}) },
 		"statusStoredWorkCounts": func() { _, _ = statusStoredWorkCounts(t.Context(), state, leg) },
 		"countBeadStoreRows":     func() { _, _ = countBeadStoreRows(t.Context(), state, leg) },
 	} {

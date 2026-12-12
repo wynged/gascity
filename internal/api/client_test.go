@@ -2088,7 +2088,10 @@ func TestListBeadsDedupesAcrossPages(t *testing.T) {
 // requested query parameters and leaves the rest nil, and that All maps to a
 // pointer-to-true only when requested.
 func TestListBeadsParams(t *testing.T) {
-	got := listBeadsParams(ListBeadsOpts{Status: "open", Type: "task", Label: "urgent", Assignee: "me", Rig: "core", All: true})
+	got := listBeadsParams(ListBeadsOpts{
+		Status: "open", Type: "task", Label: "urgent", Assignee: "me", Rig: "core", All: true,
+		Metadata: []string{"gc.routed_to=core/worker"}, HasMetadataKey: []string{"gc.run_target"},
+	})
 	if got.Status == nil || *got.Status != "open" {
 		t.Errorf("Status = %v, want open", got.Status)
 	}
@@ -2107,9 +2110,16 @@ func TestListBeadsParams(t *testing.T) {
 	if got.All == nil || !*got.All {
 		t.Errorf("All = %v, want *true", got.All)
 	}
+	if got.Metadata == nil || !slices.Equal(*got.Metadata, []string{"gc.routed_to=core/worker"}) {
+		t.Errorf("Metadata = %v, want [gc.routed_to=core/worker]", got.Metadata)
+	}
+	if got.HasMetadataKey == nil || !slices.Equal(*got.HasMetadataKey, []string{"gc.run_target"}) {
+		t.Errorf("HasMetadataKey = %v, want [gc.run_target]", got.HasMetadataKey)
+	}
 
 	empty := listBeadsParams(ListBeadsOpts{})
-	if empty.Status != nil || empty.Type != nil || empty.Label != nil || empty.Assignee != nil || empty.Rig != nil || empty.All != nil {
+	if empty.Status != nil || empty.Type != nil || empty.Label != nil || empty.Assignee != nil || empty.Rig != nil || empty.All != nil ||
+		empty.Metadata != nil || empty.HasMetadataKey != nil {
 		t.Errorf("empty opts set a non-nil filter: %+v", empty)
 	}
 }

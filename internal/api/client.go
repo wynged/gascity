@@ -1089,6 +1089,12 @@ type ListBeadsOpts struct {
 	// the same coverage. A positive value stops paginating once reached.
 	Limit int
 	All   bool
+	// Metadata are key=value pairs a bead's metadata must hold exactly, sent as
+	// repeated metadata parameters.
+	Metadata []string
+	// HasMetadataKey are keys a bead's metadata must carry with a non-empty
+	// value, sent as repeated has_metadata_key parameters.
+	HasMetadataKey []string
 }
 
 // maxBeadDrainPages hard-bounds the cursor-drain loop. The seenCursors guard
@@ -1125,6 +1131,14 @@ func listBeadsParams(opts ListBeadsOpts) *genclient.GetV0CityByCityNameBeadsPara
 	if opts.All {
 		t := true
 		params.All = &t
+	}
+	if len(opts.Metadata) > 0 {
+		fields := slices.Clone(opts.Metadata)
+		params.Metadata = &fields
+	}
+	if len(opts.HasMetadataKey) > 0 {
+		keys := slices.Clone(opts.HasMetadataKey)
+		params.HasMetadataKey = &keys
 	}
 	return params
 }

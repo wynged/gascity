@@ -12729,6 +12729,12 @@ type GetV0CityByCityNameBeadsParams struct {
 
 	// All Include closed beads.
 	All *bool `form:"all,omitempty" json:"all,omitempty"`
+
+	// Metadata Require metadata key=value: the key present with exactly this non-empty value. Repeatable; every one must hold.
+	Metadata *[]string `form:"metadata,omitempty" json:"metadata,omitempty"`
+
+	// HasMetadataKey Require this metadata key to be present with a non-empty value. Repeatable; every one must hold.
+	HasMetadataKey *[]string `form:"has_metadata_key,omitempty" json:"has_metadata_key,omitempty"`
 }
 
 // CreateBeadParams defines parameters for CreateBead.
@@ -30802,6 +30808,38 @@ func NewGetV0CityByCityNameBeadsRequest(server string, cityName string, params *
 		if params.All != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "all", *params.All, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Metadata != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "metadata", *params.Metadata, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.HasMetadataKey != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "has_metadata_key", *params.HasMetadataKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

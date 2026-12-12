@@ -1232,3 +1232,14 @@ func TestHandleBeadListAllBlockingBypassesTimeCache(t *testing.T) {
 		t.Fatalf("List calls after blocking request = %d, want 2 (blocking must bypass time cache)", store.listCalls)
 	}
 }
+
+// TestCacheKeyForKeepsRepeatedParamsApart: a repeatable parameter's elements
+// stay distinct in the key, so ["a b"] and ["a", "b"] never share a cached
+// response.
+func TestCacheKeyForKeepsRepeatedParamsApart(t *testing.T) {
+	one := cacheKeyFor("beads", &BeadListInput{All: true, HasMetadataKey: []string{"a b"}})
+	two := cacheKeyFor("beads", &BeadListInput{All: true, HasMetadataKey: []string{"a", "b"}})
+	if one == two {
+		t.Fatalf("cache keys collide: %q", one)
+	}
+}
