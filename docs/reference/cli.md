@@ -3319,17 +3319,19 @@ older than --stale-after so a fresh in-flight order is not interrupted.
 Closed order-tracking history is deleted after
 [beads.policies.order_tracking].delete_after_close, defaulting to 7d, while
 always retaining at least the latest 10 closed tracking beads per order.
-The manual command runs to completion; controller startup and watchdog sweeps
-use bounded cleanup to avoid spending an unbounded tick on stale work.
+The manual command runs to completion unless --max-delete caps how many
+closed beads one run deletes; controller startup and watchdog sweeps use
+bounded cleanup to avoid spending an unbounded tick on stale work. The prune
+deletes as it goes, so a run cut off part way keeps what it deleted.
 
 Use --include-wisps for operator recovery of abandoned order-run wisp
 subtrees whose open descendants are also older than --stale-after. Pass one
 or more scoped order names when --include-wisps is set; wisp recovery is
 order-scoped to avoid scanning unrelated beads.
 
-When the number of eligible closed-bead deletions exceeds
-GC_BULK_DELETE_CONFIRM_THRESHOLD (default 20), --confirm is required to
-proceed. This guard prevents accidental mass-deletes without an explicit
+When the number of eligible closed-bead deletions (at most --max-delete)
+exceeds GC_BULK_DELETE_CONFIRM_THRESHOLD (default 20), --confirm is required
+to proceed. This guard prevents accidental mass-deletes without an explicit
 operator acknowledgement.
 
 ```
@@ -3341,6 +3343,7 @@ gc order sweep-tracking [order ...] [flags]
 | `--confirm` | bool |  | confirm bulk deletion when eligible count &gt; GC_BULK_DELETE_CONFIRM_THRESHOLD (default 20) |
 | `--dry-run` | bool |  | report stale order-tracking and order wisp beads without closing them |
 | `--include-wisps` | bool |  | also close stale order-run wisp subtrees with open descendants |
+| `--max-delete` | int |  | delete at most this many closed order-tracking beads in one run (0: no limit) |
 | `--quiet` | bool |  | suppress success output |
 | `--stale-after` | duration | `10m0s` | minimum age for an open tracking bead to be closed |
 

@@ -4470,7 +4470,7 @@ prefix = "ct"
 }
 
 // TestOrderSweepTrackingConfirmGateFailsClosedOnCountError verifies that when
-// countClosedOrderTrackingRetentionEligible fails (store read error), the confirm
+// planClosedOrderTrackingRetention fails (store read error), the confirm
 // gate returns exit 1 with a descriptive message rather than proceeding unguarded.
 func TestOrderSweepTrackingConfirmGateFailsClosedOnCountError(t *testing.T) {
 	// A failing exec script makes store.List() return an error, exercising the
@@ -4510,7 +4510,7 @@ prefix = "ct"
 }
 
 // TestPackagedOrderTrackingSweepPassesConfirm pins the packaged core sweep
-// order to --confirm. The order runs unattended every minute, so without the
+// order to --confirm. The order runs unattended every 30 minutes, so without the
 // flag the bulk-delete gate fails it on every tick once the backlog passes the
 // threshold — and takes stale-close down with it. Nothing else would catch a
 // regression here until a city's tracking backlog stopped draining.
@@ -4519,11 +4519,18 @@ func TestPackagedOrderTrackingSweepPassesConfirm(t *testing.T) {
 	const packOrderPath = "../../internal/bootstrap/packs/core/orders/order-tracking-sweep.toml"
 	var packed struct {
 		Order struct {
-			Exec string `toml:"exec"`
+			Exec     string `toml:"exec"`
+			Interval string `toml:"interval"`
 		} `toml:"order"`
 	}
 	if _, err := toml.DecodeFile(packOrderPath, &packed); err != nil {
 		t.Fatalf("decode %s: %v", packOrderPath, err)
+	}
+	// Each run opens every store; at a one-minute cooldown that kept a busy
+	// city's Dolt server loaded back to back. The controller watchdog keeps
+	// stale tracking beads fresh in between.
+	if packed.Order.Interval != "30m" {
+		t.Fatalf("interval = %q, want 30m", packed.Order.Interval)
 	}
 	if !strings.Contains(packed.Order.Exec, "gc order sweep-tracking") {
 		t.Fatalf("exec = %q, want a gc order sweep-tracking invocation", packed.Order.Exec)
@@ -4531,9 +4538,113 @@ func TestPackagedOrderTrackingSweepPassesConfirm(t *testing.T) {
 	if !strings.Contains(packed.Order.Exec, "--confirm") {
 		t.Fatalf("exec = %q, want --confirm so the unattended sweep clears the bulk-delete gate", packed.Order.Exec)
 	}
-	// The flag the exec line passes must still exist on the command.
-	if flag := newOrderSweepTrackingCmd(io.Discard, io.Discard).Flags().Lookup("confirm"); flag == nil {
-		t.Fatal("gc order sweep-tracking has no --confirm flag, but the packaged order passes one")
+	// It caps each run's deletions, so a large backlog cannot keep every run
+	// past the exec timeout.
+	if !strings.Contains(packed.Order.Exec, "--max-delete") {
+		t.Fatalf("exec = %q, want --max-delete so each unattended run fits its exec timeout", packed.Order.Exec)
+	}
+	// Every flag the exec line passes must still exist on the command.
+	flags := newOrderSweepTrackingCmd(io.Discard, io.Discard).Flags()
+	for _, field := range strings.Fields(packed.Order.Exec) {
+		name, ok := strings.CutPrefix(field, "--")
+		if !ok {
+			continue
+		}
+		name, _, _ = strings.Cut(name, "=")
+		if flags.Lookup(name) == nil {
+			t.Fatalf("gc order sweep-tracking has no --%s flag, but the packaged order passes one", name)
+		}
+	}
+}
+
+// TestOrderSweepTrackingMaxDeleteCapsPruneAndGate verifies --max-delete: the
+// prune deletes at most that many, and the confirm gate counts the capped
+// number, so a cap at or under the threshold needs no --confirm.
+func TestOrderSweepTrackingMaxDeleteCapsPruneAndGate(t *testing.T) {
+	t.Setenv("GC_BEADS", "file")
+	t.Setenv("GC_BEADS_SCOPE_ROOT", "")
+	// Threshold 1: the 2 eligible beads alone would trip the gate.
+	t.Setenv("GC_BULK_DELETE_CONFIRM_THRESHOLD", "1")
+
+	cityDir := t.TempDir()
+	t.Setenv("GC_CITY", cityDir)
+	t.Setenv("GC_CITY_PATH", cityDir)
+	t.Setenv("GC_CITY_ROOT", cityDir)
+	t.Setenv("GC_RIG", "")
+	t.Setenv("GC_RIG_ROOT", "")
+	t.Chdir(cityDir)
+
+	writeFile(t, filepath.Join(cityDir, "city.toml"), `[workspace]
+name = "test-city"
+prefix = "ct"
+`)
+	if err := ensureScopedFileStoreLayout(cityDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed directly as JSON: store.Create forces Status="open" and
+	// CreatedAt=time.Now(), which would leave 0 eligible closed beads.
+	now := time.Now()
+	type fileStoreJSON struct {
+		Seq   int          `json:"seq"`
+		Beads []beads.Bead `json:"beads"`
+	}
+	n := minClosedOrderTrackingRetained + 2
+	seedBeads := make([]beads.Bead, 0, n)
+	for i := range n {
+		seedBeads = append(seedBeads, beads.Bead{
+			ID:        fmt.Sprintf("md-%02d", i),
+			Title:     "order:sweep-max",
+			Status:    "closed",
+			Type:      "task",
+			CreatedAt: now.Add(-10*24*time.Hour + time.Duration(i)*time.Minute),
+			Labels:    []string{"order-run:sweep-max", labelOrderTracking},
+			Ephemeral: true,
+		})
+	}
+	seedData, err := json.Marshal(fileStoreJSON{Seq: len(seedBeads), Beads: seedBeads})
+	if err != nil {
+		t.Fatalf("marshal seed beads: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cityDir, ".gc", "beads.json"), seedData, 0o644); err != nil {
+		t.Fatalf("write seed beads.json: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := cmdOrderSweepTrackingWithLimit(time.Nanosecond, false, false, false, false, -1, nil, &stdout, &stderr); code != 1 {
+		t.Fatalf("cmdOrderSweepTrackingWithLimit(max-delete -1) = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "--max-delete must not be negative") {
+		t.Fatalf("stderr = %q, want the --max-delete error", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code := cmdOrderSweepTrackingWithLimit(time.Nanosecond, false, false, false, false, 1, nil, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("cmdOrderSweepTrackingWithLimit(max-delete 1) = %d, want 0; stderr: %s stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if want := "deleted 1 closed order-tracking bead(s)"; !strings.Contains(stdout.String(), want) {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+
+	reopened, err := openStoreAtForCity(cityDir, cityDir)
+	if err != nil {
+		t.Fatalf("openStoreAtForCity: %v", err)
+	}
+	// Candidates run newest first past the floor: md-01 goes, md-00 waits
+	// for the next run.
+	if _, err := reopened.Get("md-01"); !errors.Is(err, beads.ErrNotFound) {
+		t.Fatalf("Get(md-01) err = %v, want ErrNotFound", err)
+	}
+	for i := 0; i < n; i++ {
+		if i == 1 {
+			continue
+		}
+		id := fmt.Sprintf("md-%02d", i)
+		if _, err := reopened.Get(id); err != nil {
+			t.Fatalf("%s should survive a run capped at one deletion: %v", id, err)
+		}
 	}
 }
 

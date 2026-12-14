@@ -4610,6 +4610,95 @@ func TestOrderTrackingRetentionFallsBackWithoutBatchDeleter(t *testing.T) {
 	}
 }
 
+// orderTrackingRetentionSecondBatchFailsStore deletes its first batch and
+// refuses every later one, as a store that fails part way through a prune.
+type orderTrackingRetentionSecondBatchFailsStore struct {
+	*orderTrackingRetentionBatchStore
+}
+
+func (s *orderTrackingRetentionSecondBatchFailsStore) DeleteBatch(ids []string) error {
+	if len(s.batches) > 0 {
+		s.batches = append(s.batches, slices.Clone(ids))
+		return errOrderTrackingRetentionDelete
+	}
+	return s.orderTrackingRetentionBatchStore.DeleteBatch(ids)
+}
+
+func TestOrderTrackingRetentionDeletesInChunks(t *testing.T) {
+	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
+	extra := orderTrackingRetentionDeleteChunk + 5
+	store := &orderTrackingRetentionBatchStore{
+		orderTrackingRetentionDeleteStore: newOrderTrackingRetentionDeleteStore(now, minClosedOrderTrackingRetained+extra, ""),
+	}
+	deleted, err := sweepClosedOrderTrackingRetention(store, now, orderTrackingRetentionPolicy{deleteAfterClose: 24 * time.Hour}, nil)
+	if err != nil || deleted != extra {
+		t.Fatalf("sweep = (%d, %v), want (%d, nil)", deleted, err, extra)
+	}
+	if len(store.batches) != 2 || len(store.batches[0]) != orderTrackingRetentionDeleteChunk || len(store.batches[1]) != 5 {
+		sizes := make([]int, 0, len(store.batches))
+		for _, b := range store.batches {
+			sizes = append(sizes, len(b))
+		}
+		t.Fatalf("batch sizes = %v, want [%d 5]", sizes, orderTrackingRetentionDeleteChunk)
+	}
+}
+
+func TestOrderTrackingRetentionKeepsEarlierChunksWhenALaterChunkFails(t *testing.T) {
+	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
+	extra := orderTrackingRetentionDeleteChunk + 5
+	store := &orderTrackingRetentionSecondBatchFailsStore{
+		orderTrackingRetentionBatchStore: &orderTrackingRetentionBatchStore{
+			orderTrackingRetentionDeleteStore: newOrderTrackingRetentionDeleteStore(now, minClosedOrderTrackingRetained+extra, ""),
+		},
+	}
+	deleted, err := sweepClosedOrderTrackingRetention(store, now, orderTrackingRetentionPolicy{deleteAfterClose: 24 * time.Hour}, nil)
+	if deleted != orderTrackingRetentionDeleteChunk || !errors.Is(err, errOrderTrackingRetentionDelete) {
+		t.Fatalf("sweep = (%d, %v), want (%d, %v)", deleted, err, orderTrackingRetentionDeleteChunk, errOrderTrackingRetentionDelete)
+	}
+	if want := "deleting 5 closed order-tracking beads"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %q does not name the failed chunk, want %q", err, want)
+	}
+	// Candidates run newest first past the floor: the first chunk is
+	// alpha-54 down to alpha-05, and it stays deleted.
+	for i := range extra {
+		id := fmt.Sprintf("alpha-%02d", i)
+		_, err := store.Get(id)
+		if i >= 5 && !errors.Is(err, beads.ErrNotFound) {
+			t.Fatalf("Get(%q) = %v, want ErrNotFound from the first chunk", id, err)
+		}
+		if i < 5 && err != nil {
+			t.Fatalf("Get(%q) = %v, want it kept after its chunk failed", id, err)
+		}
+	}
+}
+
+func TestSweepClosedOrderTrackingRetentionPlansHonorsLimitAcrossStores(t *testing.T) {
+	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
+	first := &orderTrackingRetentionBatchStore{
+		orderTrackingRetentionDeleteStore: newOrderTrackingRetentionDeleteStore(now, minClosedOrderTrackingRetained+3, ""),
+	}
+	second := &orderTrackingRetentionBatchStore{
+		orderTrackingRetentionDeleteStore: newOrderTrackingRetentionDeleteStore(now, minClosedOrderTrackingRetained+3, ""),
+	}
+	plans, err := planClosedOrderTrackingRetention([]beads.Store{first, second}, now, orderTrackingRetentionPolicy{deleteAfterClose: 24 * time.Hour}, nil)
+	if err != nil {
+		t.Fatalf("planClosedOrderTrackingRetention: %v", err)
+	}
+	if got := plannedOrderTrackingRetentionDeletes(plans, 4); got != 4 {
+		t.Fatalf("planned deletes with limit 4 = %d, want 4", got)
+	}
+	result, err := sweepClosedOrderTrackingRetentionPlans(plans, 4)
+	if err != nil || result.deleted != 4 || result.storesSwept != 2 {
+		t.Fatalf("sweep = (%+v, %v), want 4 deleted across 2 stores", result, err)
+	}
+	if len(first.batches) != 1 || len(first.batches[0]) != 3 {
+		t.Fatalf("first store batches = %v, want one batch of 3", first.batches)
+	}
+	if want := []string{"alpha-02"}; len(second.batches) != 1 || !slices.Equal(second.batches[0], want) {
+		t.Fatalf("second store batches = %v, want [%v] (the newest candidate, within the limit)", second.batches, want)
+	}
+}
+
 func TestSweepClosedOrderTrackingRetentionKeepsLatestTenPerOrderAcrossTiers(t *testing.T) {
 	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 	beadTime := now.Add(-48 * time.Hour)
@@ -4913,7 +5002,7 @@ func TestSweepClosedOrderTrackingRetentionRanksLatestByClosedReferenceTime(t *te
 	}
 }
 
-func TestSweepClosedOrderTrackingRetentionAcrossStoresTracksSuccessfulStores(t *testing.T) {
+func TestSweepClosedOrderTrackingRetentionPlansTracksSuccessfulStores(t *testing.T) {
 	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 	seed := make([]beads.Bead, 0, minClosedOrderTrackingRetained+1)
 	for i := range minClosedOrderTrackingRetained + 1 {
@@ -4932,12 +5021,16 @@ func TestSweepClosedOrderTrackingRetentionAcrossStoresTracksSuccessfulStores(t *
 		failID:   "failed-00",
 	}
 
-	result, err := sweepClosedOrderTrackingRetentionAcrossStores([]beads.Store{store}, now, orderTrackingRetentionPolicy{
+	plans, err := planClosedOrderTrackingRetention([]beads.Store{store}, now, orderTrackingRetentionPolicy{
 		deleteAfterClose: 24 * time.Hour,
 		retainLast:       minClosedOrderTrackingRetained,
 	}, nil)
+	if err != nil {
+		t.Fatalf("planClosedOrderTrackingRetention: %v", err)
+	}
+	result, err := sweepClosedOrderTrackingRetentionPlans(plans, 0)
 	if err == nil {
-		t.Fatal("sweepClosedOrderTrackingRetentionAcrossStores err = nil, want delete failure")
+		t.Fatal("sweepClosedOrderTrackingRetentionPlans err = nil, want delete failure")
 	}
 	if result.storesSwept != 0 {
 		t.Fatalf("storesSwept = %d, want 0 when retention prune failed", result.storesSwept)
@@ -11122,7 +11215,7 @@ func TestRunDispatchGuardedRecoversPanic(t *testing.T) {
 	}
 }
 
-func TestCountClosedOrderTrackingRetentionEligible(t *testing.T) {
+func TestPlanClosedOrderTrackingRetentionCountsEligible(t *testing.T) {
 	now := time.Date(2026, 6, 7, 12, 0, 0, 0, time.UTC)
 
 	t.Run("returns correct eligible count without deleting", func(t *testing.T) {
@@ -11141,13 +11234,17 @@ func TestCountClosedOrderTrackingRetentionEligible(t *testing.T) {
 		store := beads.NewMemStoreFrom(100, seed, nil)
 		policy := orderTrackingRetentionPolicyForConfig(nil)
 
-		count, err := countClosedOrderTrackingRetentionEligible([]beads.Store{store}, now, policy, nil)
+		plans, err := planClosedOrderTrackingRetention([]beads.Store{store}, now, policy, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		// 3 beads exceed the retain-10 floor and are past the 7d TTL.
-		if count != 3 {
+		if count := plannedOrderTrackingRetentionDeletes(plans, 0); count != 3 {
 			t.Fatalf("count = %d, want 3", count)
+		}
+		// A limit caps the planned count at what one run would delete.
+		if count := plannedOrderTrackingRetentionDeletes(plans, 2); count != 2 {
+			t.Fatalf("count with limit 2 = %d, want 2", count)
 		}
 		// Store must be unchanged — count does not delete.
 		for i := range minClosedOrderTrackingRetained + 3 {
@@ -11161,11 +11258,11 @@ func TestCountClosedOrderTrackingRetentionEligible(t *testing.T) {
 	t.Run("returns 0 when nothing is eligible", func(t *testing.T) {
 		store := beads.NewMemStore()
 		policy := orderTrackingRetentionPolicyForConfig(nil)
-		count, err := countClosedOrderTrackingRetentionEligible([]beads.Store{store}, now, policy, nil)
+		plans, err := planClosedOrderTrackingRetention([]beads.Store{store}, now, policy, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if count != 0 {
+		if count := plannedOrderTrackingRetentionDeletes(plans, 0); count != 0 {
 			t.Fatalf("count = %d, want 0 for empty store", count)
 		}
 	})

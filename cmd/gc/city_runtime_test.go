@@ -2448,7 +2448,7 @@ func TestOrderTrackingSweepsCloseOldestFirstWithinBudget(t *testing.T) {
 // gate counts every not-closed tracking bead. A 30 s watchdog pass between its
 // not-closed passes reads only open and in_progress beads, so it leaves the
 // parked one. The on-demand sweep (gc order sweep-tracking, which the core
-// order-tracking-sweep order runs every minute) reads every not-closed status,
+// order-tracking-sweep order runs every 30 minutes) reads every not-closed status,
 // so it closes the bead once it is stale and the order dispatches again with no
 // restart.
 func TestOnDemandSweepReleasesAnOrderItsParkedTrackingBeadHolds(t *testing.T) {
