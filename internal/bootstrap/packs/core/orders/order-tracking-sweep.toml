@@ -3,12 +3,13 @@
 # [beads.policies.order_tracking].delete_after_close. Fresh tracking beads are
 # left alone so in-flight orders keep their normal single-flight protection.
 #
-# It runs every 30 minutes and deletes at most 100 closed beads a run: the
-# controller's watchdog already closes stale tracking beads every 30 s and
-# prunes closed history every 15 minutes, so this order is the backstop, not
-# the fast path. Each deletion costs strand-guard reads (about a second each on
-# a busy Dolt store), so the cap keeps a run inside the exec timeout while a
-# large backlog drains a hundred at a time.
+# It runs every 30 minutes and deletes at most 100 closed beads a run. The
+# controller's watchdog already closes stale tracking beads every 30 s. Its
+# closed-history prune runs every 15 minutes but only while the city's Dolt
+# backups are recent; a city whose backup check fails has this order as its
+# only pruner. Each deletion costs strand-guard reads (about a second each on a
+# busy Dolt store), so the cap keeps a run inside the exec timeout while a large
+# backlog drains a hundred at a time.
 [order]
 description = "Close stale order-tracking beads and prune expired tracking history"
 trigger = "cooldown"

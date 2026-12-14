@@ -3938,11 +3938,9 @@ func orderTrackingRetentionCandidates(runs []orders.OrderRun, now time.Time, pol
 
 // orderTrackingRetentionDeleteChunk is how many cleared candidates the
 // retention prune deletes at a time. The strand guard costs store reads per
-// candidate (about a second each on a busy native Dolt store), so a prune that
-// deleted once, after checking every candidate, made no progress at all when
-// its run was cut off first: an order exec timeout killed every run of a
-// fifteen-thousand-candidate backlog before its one delete. Deleting each chunk
-// as it clears keeps what a cut-off run did.
+// candidate (about a second each on a busy native Dolt store), so a large
+// backlog can outlast an order's exec timeout; deleting each chunk as it
+// clears means a run cut off part way keeps what it deleted.
 const orderTrackingRetentionDeleteChunk = 50
 
 // pruneClosedOrderTrackingRetentionCandidates deletes the candidates that own

@@ -4519,11 +4519,18 @@ func TestPackagedOrderTrackingSweepPassesConfirm(t *testing.T) {
 	const packOrderPath = "../../internal/bootstrap/packs/core/orders/order-tracking-sweep.toml"
 	var packed struct {
 		Order struct {
-			Exec string `toml:"exec"`
+			Exec     string `toml:"exec"`
+			Interval string `toml:"interval"`
 		} `toml:"order"`
 	}
 	if _, err := toml.DecodeFile(packOrderPath, &packed); err != nil {
 		t.Fatalf("decode %s: %v", packOrderPath, err)
+	}
+	// Each run opens every store; at a one-minute cooldown that kept a busy
+	// city's Dolt server loaded back to back. The controller watchdog keeps
+	// stale tracking beads fresh in between.
+	if packed.Order.Interval != "30m" {
+		t.Fatalf("interval = %q, want 30m", packed.Order.Interval)
 	}
 	if !strings.Contains(packed.Order.Exec, "gc order sweep-tracking") {
 		t.Fatalf("exec = %q, want a gc order sweep-tracking invocation", packed.Order.Exec)
