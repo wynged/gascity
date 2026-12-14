@@ -177,7 +177,7 @@ func (s *Store) StaleOpenRuns(cutoff time.Time) ([]OrderRun, error) {
 // best-effort names.
 //
 // It is the read of the on-demand sweep (gc order sweep-tracking, which the
-// core order-tracking-sweep order runs every minute) and of the stale
+// core order-tracking-sweep order runs every 30 minutes) and of the stale
 // watchdog's slower passes (every ten minutes), so a parked tracking bead
 // releases its order once it is stale rather than holding it until the next
 // boot. It reads every not-closed status in one query, so a native Dolt store

@@ -290,6 +290,7 @@ func newOrderSweepTrackingCmd(stdout, stderr io.Writer) *cobra.Command {
 	dryRun := false
 	quiet := false
 	confirm := false
+	maxDelete := 0
 	cmd := &cobra.Command{
 		Use:   "sweep-tracking [order ...]",
 		Short: "Close stale and prune closed order-tracking beads",
@@ -300,21 +301,23 @@ older than --stale-after so a fresh in-flight order is not interrupted.
 Closed order-tracking history is deleted after
 [beads.policies.order_tracking].delete_after_close, defaulting to 7d, while
 always retaining at least the latest 10 closed tracking beads per order.
-The manual command runs to completion; controller startup and watchdog sweeps
-use bounded cleanup to avoid spending an unbounded tick on stale work.
+The manual command runs to completion unless --max-delete caps how many
+closed beads one run deletes; controller startup and watchdog sweeps use
+bounded cleanup to avoid spending an unbounded tick on stale work. The prune
+deletes as it goes, so a run cut off part way keeps what it deleted.
 
 Use --include-wisps for operator recovery of abandoned order-run wisp
 subtrees whose open descendants are also older than --stale-after. Pass one
 or more scoped order names when --include-wisps is set; wisp recovery is
 order-scoped to avoid scanning unrelated beads.
 
-When the number of eligible closed-bead deletions exceeds
-GC_BULK_DELETE_CONFIRM_THRESHOLD (default 20), --confirm is required to
-proceed. This guard prevents accidental mass-deletes without an explicit
+When the number of eligible closed-bead deletions (at most --max-delete)
+exceeds GC_BULK_DELETE_CONFIRM_THRESHOLD (default 20), --confirm is required
+to proceed. This guard prevents accidental mass-deletes without an explicit
 operator acknowledgement.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
-			if cmdOrderSweepTrackingWithOptions(staleAfter, includeWisps, dryRun, quiet, confirm, args, stdout, stderr) != 0 {
+			if cmdOrderSweepTrackingWithLimit(staleAfter, includeWisps, dryRun, quiet, confirm, maxDelete, args, stdout, stderr) != 0 {
 				return errExit
 			}
 			return nil
@@ -325,6 +328,7 @@ operator acknowledgement.`,
 	cmd.Flags().BoolVar(&includeWisps, "include-wisps", false, "also close stale order-run wisp subtrees with open descendants")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report stale order-tracking and order wisp beads without closing them")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "suppress success output")
+	cmd.Flags().IntVar(&maxDelete, "max-delete", 0, "delete at most this many closed order-tracking beads in one run (0: no limit)")
 	// The help text hardcodes the default threshold rather than calling
 	// bulkDeleteConfirmThreshold(): that reads the environment at command
 	// construction time, which would make docs/reference/cli.md regenerate
@@ -1940,8 +1944,19 @@ func bulkDeleteConfirmThreshold() int {
 }
 
 func cmdOrderSweepTrackingWithOptions(staleAfter time.Duration, includeWisps, dryRun, quiet, confirm bool, orderNames []string, stdout, stderr io.Writer) int {
+	return cmdOrderSweepTrackingWithLimit(staleAfter, includeWisps, dryRun, quiet, confirm, 0, orderNames, stdout, stderr)
+}
+
+// cmdOrderSweepTrackingWithLimit is gc order sweep-tracking: it closes stale
+// tracking beads, then prunes expired closed history, deleting at most
+// maxDelete beads when maxDelete is positive.
+func cmdOrderSweepTrackingWithLimit(staleAfter time.Duration, includeWisps, dryRun, quiet, confirm bool, maxDelete int, orderNames []string, stdout, stderr io.Writer) int {
 	if staleAfter <= 0 {
 		fmt.Fprintln(stderr, "gc order sweep-tracking: --stale-after must be positive") //nolint:errcheck // best-effort stderr
+		return 1
+	}
+	if maxDelete < 0 {
+		fmt.Fprintln(stderr, "gc order sweep-tracking: --max-delete must not be negative") //nolint:errcheck // best-effort stderr
 		return 1
 	}
 	cityPath, err := resolveCity()
@@ -1997,9 +2012,12 @@ func cmdOrderSweepTrackingWithOptions(staleAfter time.Duration, includeWisps, dr
 		// can never wedge the stale-close every caller depends on.
 		// Fail-closed: a store read error blocks deletion rather than proceeding
 		// unguarded — a degraded store is exactly when accidental mass deletion
-		// is most dangerous.
+		// is most dangerous. The count and the prune share one read of each
+		// store's closed history, so the gate counts what the prune works
+		// through; with --max-delete it counts at most that many.
 		retentionPolicy := orderTrackingRetentionPolicyForConfig(cfg)
-		eligible, countErr := countClosedOrderTrackingRetentionEligible(stores, now, retentionPolicy, onlyOrders)
+		plans, countErr := planClosedOrderTrackingRetention(stores, now, retentionPolicy, onlyOrders)
+		eligible := plannedOrderTrackingRetentionDeletes(plans, maxDelete)
 		threshold := bulkDeleteConfirmThreshold()
 		switch {
 		case countErr != nil:
@@ -2013,7 +2031,7 @@ func cmdOrderSweepTrackingWithOptions(staleAfter time.Duration, includeWisps, dr
 				eligible, threshold)
 			confirmGateBlocked = true
 		default:
-			retentionResult, retentionErr = sweepClosedOrderTrackingRetentionAcrossStores(stores, now, retentionPolicy, onlyOrders)
+			retentionResult, retentionErr = sweepClosedOrderTrackingRetentionPlans(plans, maxDelete)
 			result.trackingDeleted = retentionResult.deleted
 		}
 	}
