@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/citylayout"
@@ -126,12 +127,16 @@ func buildRuntimeRegistry() *registry.Registry {
 	// endpoint (the anonymous form; the named, structured form with explicit
 	// key/known_hosts is a [runtimes.<name>] ssh declaration). Key + known_hosts
 	// resolve via ssh's own config (~/.ssh/config).
-	must(r.RegisterPrefix("ssh:", func(name string, _ config.SessionConfig, _, _ string) (runtime.Provider, error) {
+	must(r.RegisterPrefix("ssh:", func(name string, sc config.SessionConfig, _, _ string) (runtime.Provider, error) {
 		ep, err := sessionssh.ParseEndpoint(strings.TrimPrefix(name, "ssh:"))
 		if err != nil {
 			return nil, err
 		}
-		return sessionssh.NewSeamBacked(ep), nil
+		var opts []sessionssh.Option
+		if sc.SSH.DoltPort > 0 {
+			opts = append(opts, sessionssh.WithDoltPort(strconv.Itoa(sc.SSH.DoltPort)))
+		}
+		return sessionssh.NewSeamBacked(ep, opts...), nil
 	}))
 	// tmux registers both as an exact name and as the fallback: the exact
 	// registration makes a pack-declared runtime named "tmux" a collision
@@ -237,6 +242,55 @@ func packRuntimeDeclarationChanged(oldCfg, newCfg *config.City, name string) boo
 		return true
 	}
 	return oldOK && (oldRT.Command != newRT.Command || oldRT.Protocol != newRT.Protocol)
+}
+
+// sshDoltPortChanged reports whether a reload changes the box-side Dolt tunnel
+// port ([session.ssh] dolt_port) an ssh provider — or a hybrid provider whose
+// remote leg is an ssh: endpoint — captured at construction.
+func sshDoltPortChanged(oldCfg, newCfg *config.City, name string) bool {
+	if oldCfg == nil || newCfg == nil {
+		return false
+	}
+	if !strings.HasPrefix(name, "ssh:") {
+		if name != "hybrid" {
+			return false
+		}
+		if !strings.HasPrefix(oldCfg.Session.EffectiveRemoteProvider(), "ssh:") &&
+			!strings.HasPrefix(newCfg.Session.EffectiveRemoteProvider(), "ssh:") {
+			return false
+		}
+	}
+	return oldCfg.Session.SSH.DoltPort != newCfg.Session.SSH.DoltPort
+}
+
+// sessionProviderRebuildNeeded reports whether a reload must rebuild the
+// session provider for reasons other than an ACP composition flip: the
+// selection name changed, the pack runtime declaration behind it changed,
+// a hybrid provider's remote backend changed, or the Dolt tunnel port an ssh
+// or hybrid-ssh provider captured changed.
+func sessionProviderRebuildNeeded(oldCfg, newCfg *config.City, oldName, newName string) bool {
+	return oldName != newName ||
+		packRuntimeDeclarationChanged(oldCfg, newCfg, newName) ||
+		hybridRemoteBackendChanged(oldCfg, newCfg, newName) ||
+		sshDoltPortChanged(oldCfg, newCfg, newName)
+}
+
+// providerSwapSummaryFor describes a session provider swap for the reload
+// log message and event summary.
+func providerSwapSummaryFor(oldCfg, newCfg *config.City, oldName, newName string, compositionChanged bool) string {
+	if oldName != newName {
+		return fmt.Sprintf("%s → %s", displayProviderName(oldName), displayProviderName(newName))
+	}
+	switch {
+	case compositionChanged:
+		return fmt.Sprintf("%s ACP composition changed", displayProviderName(newName))
+	case hybridRemoteBackendChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
+	case sshDoltPortChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s Dolt port changed", displayProviderName(newName))
+	default:
+		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
+	}
 }
 
 // sessionTransportCompositionChanged reports whether a reload flips whether

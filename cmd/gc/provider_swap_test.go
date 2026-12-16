@@ -56,6 +56,8 @@ func TestCarriedSessionLegs(t *testing.T) {
 		{name: "remote match change", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteMatch = "k8s" }), want: sessionLegs{acp: acp}},
 		{name: "hybrid remote provider change", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "ssh:hill" }), want: sessionLegs{acp: acp}},
 		{name: "hybrid default remote provider spelling", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "k8s" }), want: composed},
+		{name: "ssh dolt port change", old: composed, oldName: "ssh:agent@box.example", newName: "ssh:agent@box.example", newCfg: city(func(c *config.City) { c.Session.SSH.DoltPort = 40000 }), want: sessionLegs{acp: acp}},
+		{name: "ssh dolt port change under hybrid with default k8s remote", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.SSH.DoltPort = 40000 }), want: composed},
 		{name: "non-hybrid remote provider change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "ssh:hill" }), want: composed},
 		{name: "non-endpoint session setting", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.SetupTimeout = "30s" }), want: composed},
 		{name: "ACP config change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.ACP.StopGrace = "9s" }), want: sessionLegs{base: base}},
@@ -71,6 +73,19 @@ func TestCarriedSessionLegs(t *testing.T) {
 		newCfg := city(func(c *config.City) {
 			c.Session.RemoteProvider = "box"
 			c.Runtimes["box"] = config.DiscoveredRuntime{Command: "box-b"}
+		})
+		if got := carriedSessionLegs(composed, oldCfg, newCfg, "hybrid", "hybrid"); got != (sessionLegs{acp: acp}) {
+			t.Fatalf("carried = %+v, want only acp", got)
+		}
+	})
+	t.Run("ssh dolt port change under hybrid with ssh remote", func(t *testing.T) {
+		oldCfg := city(func(c *config.City) {
+			c.Session.RemoteProvider = "ssh:agent@box.example"
+			c.Session.SSH.DoltPort = 40000
+		})
+		newCfg := city(func(c *config.City) {
+			c.Session.RemoteProvider = "ssh:agent@box.example"
+			c.Session.SSH.DoltPort = 40001
 		})
 		if got := carriedSessionLegs(composed, oldCfg, newCfg, "hybrid", "hybrid"); got != (sessionLegs{acp: acp}) {
 			t.Fatalf("carried = %+v, want only acp", got)
