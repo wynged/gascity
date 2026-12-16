@@ -200,6 +200,7 @@ var LeakVectorVars = []string{
 	"GC_OPS_LIFECYCLE",
 	"GC_SESSION_ID",
 	"GC_SESSION_NAME",
+	"GC_SSH_DOLT_PORT",
 	"GC_TMUX_SESSION",
 }
 
