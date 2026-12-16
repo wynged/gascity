@@ -145,6 +145,22 @@ func TestResolveTemplateCarriesSelectedAndCityK8SIdentities(t *testing.T) {
 		}
 	})
 
+	t.Run("hybrid ssh remote_provider skips pod store identity", func(t *testing.T) {
+		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "test"}
+		sshCfg := *cfg
+		sshCfg.Session.RemoteProvider = "ssh:worker-host"
+		p := params()
+		p.city = &sshCfg
+		p.sessionProvider = "hybrid"
+		tp, err := resolveTemplate(p, agent, agent.QualifiedName(), nil)
+		if err != nil {
+			t.Fatalf("resolveTemplate: %v", err)
+		}
+		if got := tp.Env["GC_K8S_CITY_BEADS_PROJECT_ID"]; got != "" {
+			t.Errorf("GC_K8S_CITY_BEADS_PROJECT_ID = %q, want empty for hybrid ssh remote_provider", got)
+		}
+	})
+
 	t.Run("HQ worker receives HQ identity", func(t *testing.T) {
 		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "test"}
 		tp, err := resolveTemplate(params(), agent, agent.QualifiedName(), nil)

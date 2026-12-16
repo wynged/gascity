@@ -36,6 +36,7 @@ var v2RefusalCases = []struct {
 	{"chat idle_timeout", func(c *config.City) { c.ChatSessions.IdleTimeout = "30m" }, "[chat_sessions] idle_timeout", "PAR-CHAT"},
 	{"k8s", func(c *config.City) { c.Session.Provider = "k8s" }, `[session] provider = "k8s"`, "PAR-K8S"},
 	{"hybrid", func(c *config.City) { c.Session.Provider = "hybrid" }, `[session] provider = "hybrid"`, "PAR-K8S"},
+	{"hybrid ssh", func(c *config.City) { c.Session.Provider = "hybrid"; c.Session.RemoteProvider = "ssh:ops@box:22" }, `[session] provider = "hybrid"`, "PAR-SSH"},
 	{"herdr", func(c *config.City) { c.Session.Provider = " herdr " }, `[session] provider = "herdr"`, "PAR-HERDR"},
 	{"t3bridge", func(c *config.City) { c.Session.Provider = "t3bridge" }, `[session] provider = "t3bridge"`, "PAR-T3"},
 	{"exec t3bridge script", func(c *config.City) { c.Session.Provider = "exec:/opt/bin/gc-session-t3" }, `[session] provider = "exec:/opt/bin/gc-session-t3"`, "PAR-T3"},
@@ -432,5 +433,34 @@ func TestV2LatchJudgesTheEffectiveProvider(t *testing.T) {
 		t.Fatalf("swap onto tmux under v2: %v, want it held and applied", err)
 	} else {
 		resume()
+	}
+}
+
+func TestV2LatchHybridParityPRFollowsRemoteProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		remoteProvider string
+		wantPR         string
+	}{
+		{"default k8s", "", "PAR-K8S"},
+		{"explicit k8s", "k8s", "PAR-K8S"},
+		{"ssh", "ssh:worker-host", "PAR-SSH"},
+		{"ssh with user and port", " ssh:ops@worker-host:2222 ", "PAR-SSH"},
+		{"herdr", "herdr", "PAR-HERDR"},
+		{"t3bridge", "t3bridge", "PAR-T3"},
+		{"legacy exec t3bridge", "exec:/opt/bin/gc-session-t3", "PAR-T3"},
+		{"exec custom", "exec:/opt/bin/custom-rt", ""},
+		{"pack runtime", "remotepack", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := v2City(func(c *config.City) {
+				c.Session.Provider = "hybrid"
+				c.Session.RemoteProvider = tc.remoteProvider
+			})
+			got := v2LatchRefusals(cfg, "", nil)
+			if len(got) != 1 || got[0].Config != `[session] provider = "hybrid"` || got[0].ParityPR != tc.wantPR {
+				t.Fatalf("v2LatchRefusals = %+v, want one hybrid refusal with ParityPR=%q", got, tc.wantPR)
+			}
+		})
 	}
 }

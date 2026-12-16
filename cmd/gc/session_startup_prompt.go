@@ -48,7 +48,13 @@ func (c startupPromptCity) applyTo(info session.Info, resolved *config.ResolvedP
 		return hints, nil
 	}
 	runtimeName := effectiveSessionProvider(agent.Session, c.cfg.Session.Provider)
-	if transport != config.SessionTransportACP && promptDeliverySupportFor(runtimeName, c.cfg.Runtimes) == promptDeliverySupportUnsupported {
+	hybrid := hybridRoutingContext{
+		SessionName:    info.SessionName,
+		RemoteProvider: c.cfg.Session.EffectiveRemoteProvider(),
+		RemoteMatch:    hybridRemoteMatch(c.cfg.Session),
+	}
+	effectiveRuntime := hybrid.resolve(runtimeName)
+	if transport != config.SessionTransportACP && promptDeliverySupportFor(effectiveRuntime, hybrid.RemoteProvider, c.cfg.Runtimes) == promptDeliverySupportUnsupported {
 		return hints, nil
 	}
 	prompt := c.promptFor(agent, info)
@@ -56,15 +62,17 @@ func (c startupPromptCity) applyTo(info session.Info, resolved *config.ResolvedP
 		return hints, nil
 	}
 	plan, err := planStartupPrompt(startupPromptSource{
-		TemplateName:     agent.QualifiedName(),
-		SessionName:      info.SessionName,
-		InstanceName:     info.AgentName,
-		Prompt:           prompt,
-		IsACP:            transport == config.SessionTransportACP,
-		ResolvedProvider: resolved,
-		HintNudge:        hints.Nudge,
-		RuntimeName:      runtimeName,
-		CityRuntimes:     c.cfg.Runtimes,
+		TemplateName:         agent.QualifiedName(),
+		SessionName:          info.SessionName,
+		InstanceName:         info.AgentName,
+		Prompt:               prompt,
+		IsACP:                transport == config.SessionTransportACP,
+		ResolvedProvider:     resolved,
+		HintNudge:            hints.Nudge,
+		RuntimeName:          runtimeName,
+		HybridRemoteProvider: hybrid.RemoteProvider,
+		HybridRemoteMatch:    hybrid.RemoteMatch,
+		CityRuntimes:         c.cfg.Runtimes,
 	}, startupPromptResumeLaunch)
 	if err != nil {
 		return runtime.Config{}, err

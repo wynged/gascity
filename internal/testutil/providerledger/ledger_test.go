@@ -726,18 +726,19 @@ func TestCatalogBindsHybridCompositionToLocalRoute(t *testing.T) {
 		t.Errorf("hybrid.New proof scope = %q, want %q", got, want)
 	}
 
-	// cmd/gc.newHybridProvider builds the K8s backend before it consults its
-	// routing predicate, so the contract cannot run against the wrapper
-	// without a Kubernetes client configuration. The proof above must not be
-	// read as covering it: the wrapper stays waived, with its reason on record.
+	// cmd/gc.newHybridProvider builds its configured remote_provider backend
+	// (defaulting to K8s) before it consults its routing predicate, so the
+	// contract cannot run against the default wrapper without a Kubernetes
+	// client configuration. The proof above must not be read as covering it:
+	// the wrapper stays waived, with its reason on record.
 	if wrapper == nil {
 		t.Fatal("cmd/gc.newHybridProvider claim is missing")
 	}
 	if wrapper.Disposition != DispositionWaived {
 		t.Errorf("cmd/gc.newHybridProvider disposition = %q, want %q", wrapper.Disposition, DispositionWaived)
 	}
-	if wrapper.Waiver == nil || !strings.Contains(wrapper.Waiver.Reason, "K8s backend before") {
-		t.Errorf("cmd/gc.newHybridProvider waiver = %+v, want a reason naming the K8s-before-routing construction order", wrapper.Waiver)
+	if wrapper.Waiver == nil || !strings.Contains(wrapper.Waiver.Reason, "defaulting to the K8s backend) before") {
+		t.Errorf("cmd/gc.newHybridProvider waiver = %+v, want a reason naming the remote-backend-before-routing construction order", wrapper.Waiver)
 	}
 }
 

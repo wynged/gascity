@@ -1956,10 +1956,16 @@ type SessionConfig struct {
 	// to override.
 	Socket string `toml:"socket,omitempty"`
 	// RemoteMatch is a substring pattern for the hybrid provider to route
-	// sessions to the remote (K8s) backend. Sessions whose names contain
-	// this pattern go to K8s; all others stay local (tmux).
-	// Overridden by the GC_HYBRID_REMOTE_MATCH env var if set.
+	// sessions to the remote backend (remote_provider, default "k8s"). Sessions
+	// whose names contain this pattern go to the remote backend; all others
+	// stay local (tmux). Overridden by the GC_HYBRID_REMOTE_MATCH env var if
+	// set.
 	RemoteMatch string `toml:"remote_match,omitempty"`
+	// RemoteProvider selects the remote backend for the hybrid session provider
+	// (for example, "k8s", "ssh:worker-host", or a pack-declared runtime name),
+	// resolved through the city's runtime registry. Defaults to "k8s" when
+	// empty so existing hybrid cities remain unchanged.
+	RemoteProvider string `toml:"remote_provider,omitempty" jsonschema:"default=k8s"`
 	// ProgramStatus is the city switch for OSC 7501 program status. "off"
 	// (the default) changes nothing. "shadow" arms capture on declared
 	// providers ([providers.<p>.program_status]) and compares readings
@@ -2088,6 +2094,18 @@ func (s *SessionConfig) DisplayMsOrDefault() int {
 		return 5000
 	}
 	return *s.DisplayMs
+}
+
+// EffectiveRemoteProvider returns the trimmed remote provider selection name
+// for the hybrid session provider, defaulting to "k8s" when empty.
+func (s *SessionConfig) EffectiveRemoteProvider() string {
+	if s == nil {
+		return "k8s"
+	}
+	if v := strings.TrimSpace(s.RemoteProvider); v != "" {
+		return v
+	}
+	return "k8s"
 }
 
 // ACPSessionConfig holds settings for the ACP session provider.

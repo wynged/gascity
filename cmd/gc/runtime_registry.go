@@ -24,7 +24,15 @@ import (
 // runtimeRegistryForCity — this registry itself is never mutated after
 // construction. The behavior contract for selection lives in
 // internal/runtime/REQUIREMENTS.md (RUNTIME-SEL rows).
-var runtimeRegistry = buildRuntimeRegistry()
+var runtimeRegistry *registry.Registry
+
+// init builds runtimeRegistry instead of a var initializer because the
+// hybrid factory reads runtimeRegistry (runtimeRegistry ->
+// buildRuntimeRegistry -> newHybridProvider -> runtimeRegistry), which a
+// package-level initializer rejects as an initialization cycle.
+func init() {
+	runtimeRegistry = buildRuntimeRegistry()
+}
 
 // buildRuntimeRegistry registers the builtin runtime providers. Each
 // registration mirrors one arm of the pre-registry selection switch;
@@ -103,7 +111,7 @@ func buildRuntimeRegistry() *registry.Registry {
 		return sessionherdr.New(session, providerStateDir("herdr", cityPath), cityPath, sc.SetupTimeoutDuration(), sc.SetupMaxTimeoutDuration()), nil
 	}, hostFilesystemAndPreStart))
 	must(r.Register("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
-		return newHybridProvider(sc, cityName, cityPath)
+		return newHybridProvider(nil, sc, cityName, cityPath)
 	}))
 	must(r.RegisterPrefix("exec:", func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		script := strings.TrimPrefix(name, "exec:")
@@ -206,6 +214,13 @@ func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
 			return nil, fmt.Errorf("pack %q: %w", rt.PackName, err)
 		}
 	}
+	// Rebind hybrid on the city's cloned registry so [session] remote_provider
+	// can resolve pack-declared runtimes as well as builtins.
+	if err := r.Replace("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+		return newHybridProvider(r, sc, cityName, cityPath)
+	}); err != nil {
+		return nil, fmt.Errorf("binding hybrid provider to city runtime registry: %w", err)
+	}
 	return r, nil
 }
 
@@ -228,10 +243,19 @@ func packRuntimeDeclarationChanged(oldCfg, newCfg *config.City, name string) boo
 	return oldOK && (oldRT.Command != newRT.Command || oldRT.Protocol != newRT.Protocol)
 }
 
+// sessionProviderUsesK8s reports whether name selects k8s directly or selects
+// hybrid with k8s as its effective remote_provider.
+func sessionProviderUsesK8s(cfg *config.City, name string) bool {
+	if name == "k8s" {
+		return true
+	}
+	return name == "hybrid" && cfg != nil && cfg.Session.EffectiveRemoteProvider() == "k8s"
+}
+
 // k8sSecretProjectionChanged reports whether a reload changes the Secret
-// projections a k8s or hybrid provider captured at construction.
+// projections a k8s or k8s-backed hybrid provider captured at construction.
 func k8sSecretProjectionChanged(oldCfg, newCfg *config.City, name string) bool {
-	if oldCfg == nil || newCfg == nil || (name != "k8s" && name != "hybrid") {
+	if oldCfg == nil || newCfg == nil || (!sessionProviderUsesK8s(oldCfg, name) && !sessionProviderUsesK8s(newCfg, name)) {
 		return false
 	}
 	return !slices.Equal(oldCfg.Session.K8s.SecretEnv, newCfg.Session.K8s.SecretEnv) ||
@@ -239,10 +263,10 @@ func k8sSecretProjectionChanged(oldCfg, newCfg *config.City, name string) bool {
 }
 
 // k8sPodIdentityChanged reports whether a reload changes the pod identity
-// (run_as_user, run_as_group, fs_group) a k8s or hybrid provider captured at
-// construction.
+// (run_as_user, run_as_group, fs_group) a k8s or k8s-backed hybrid provider
+// captured at construction.
 func k8sPodIdentityChanged(oldCfg, newCfg *config.City, name string) bool {
-	if oldCfg == nil || newCfg == nil || (name != "k8s" && name != "hybrid") {
+	if oldCfg == nil || newCfg == nil || (!sessionProviderUsesK8s(oldCfg, name) && !sessionProviderUsesK8s(newCfg, name)) {
 		return false
 	}
 	oldK8s, newK8s := oldCfg.Session.K8s, newCfg.Session.K8s
@@ -262,12 +286,13 @@ func int64PtrEqual(a, b *int64) bool {
 
 // sessionProviderRebuildNeeded reports whether a reload must rebuild the
 // session provider for reasons other than an ACP composition flip: the
-// selection name changed, the pack runtime declaration behind it changed, or
-// the k8s Secret projections or pod identity a k8s or hybrid provider
-// captured changed.
+// selection name changed, the pack runtime declaration behind it changed,
+// hybrid's remote backend changed, or the k8s Secret projections or pod
+// identity a k8s or k8s-backed hybrid provider captured changed.
 func sessionProviderRebuildNeeded(oldCfg, newCfg *config.City, oldName, newName string) bool {
 	return oldName != newName ||
 		packRuntimeDeclarationChanged(oldCfg, newCfg, newName) ||
+		hybridRemoteBackendChanged(oldCfg, newCfg, newName) ||
 		k8sSecretProjectionChanged(oldCfg, newCfg, newName) ||
 		k8sPodIdentityChanged(oldCfg, newCfg, newName)
 }
@@ -282,6 +307,8 @@ func providerSwapSummaryFor(oldCfg, newCfg *config.City, oldName, newName string
 	switch {
 	case compositionChanged:
 		return fmt.Sprintf("%s ACP composition changed", displayProviderName(newName))
+	case hybridRemoteBackendChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s remote backend changed", displayProviderName(newName))
 	case k8sSecretProjectionChanged(oldCfg, newCfg, newName):
 		return fmt.Sprintf("%s secret projection changed", displayProviderName(newName))
 	case k8sPodIdentityChanged(oldCfg, newCfg, newName):

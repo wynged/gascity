@@ -387,3 +387,55 @@ func TestPrimePromptBudgetUnchangedNonStrictOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestPrimePromptBudgetHybridFollowsRemoteProvider(t *testing.T) {
+	oversized := repeatToBytes("a", maxPromptSuffixRawBytes)
+
+	t.Run("hybrid+ssh hard-fails", func(t *testing.T) {
+		const hybridSSHTOML = `[workspace]
+name = "test-city"
+
+[session]
+provider = "hybrid"
+remote_provider = "ssh:worker-host"
+
+[[agent]]
+name = "worker"
+prompt_template = "prompts/worker.md"
+`
+		writePromptBudgetCity(t, hybridSSHTOML, oversized)
+		var stdout, stderr bytes.Buffer
+		code := doPrimeWithMode([]string{"worker"}, &stdout, &stderr, false, true)
+		if code == 0 {
+			t.Fatalf("doPrimeWithMode(strict, hybrid+ssh) = 0, want non-zero hard-fail; stderr=%s", stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout len = %d, want 0 on hard-fail", stdout.Len())
+		}
+		if !strings.Contains(stderr.String(), "hard_fail=true") {
+			t.Errorf("stderr = %q, want hard_fail=true", stderr.String())
+		}
+	})
+
+	t.Run("hybrid default (k8s) falls back to nudge", func(t *testing.T) {
+		const hybridDefaultTOML = `[workspace]
+name = "test-city"
+
+[session]
+provider = "hybrid"
+
+[[agent]]
+name = "worker"
+prompt_template = "prompts/worker.md"
+`
+		writePromptBudgetCity(t, hybridDefaultTOML, oversized)
+		var stdout, stderr bytes.Buffer
+		code := doPrimeWithMode([]string{"worker"}, &stdout, &stderr, false, true)
+		if code != 0 {
+			t.Fatalf("doPrimeWithMode(strict, hybrid default) = %d, want 0; stderr=%s", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "effective_mode=nudge-fallback") || !strings.Contains(stderr.String(), "hard_fail=false") {
+			t.Errorf("stderr = %q, want effective_mode=nudge-fallback and hard_fail=false", stderr.String())
+		}
+	})
+}

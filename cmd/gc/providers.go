@@ -27,6 +27,7 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime/guard"
 	sessionhybrid "github.com/gastownhall/gascity/internal/runtime/hybrid"
 	sessionk8s "github.com/gastownhall/gascity/internal/runtime/k8s"
+	"github.com/gastownhall/gascity/internal/runtime/registry"
 	sessiontmux "github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/supervisor"
@@ -1402,24 +1403,49 @@ func k8sPodSecurityFromConfig(cfg config.K8sConfig) sessionk8s.PodSecurityConfig
 	}
 }
 
-// newHybridProvider constructs a composite provider that routes sessions to
-// tmux (local) or k8s (remote) based on session name. The GC_HYBRID_REMOTE_MATCH
-// env var controls which sessions go to k8s. If unset, all sessions route to
-// local tmux.
-func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
-	// Cut-over: hybrid routes to the seam-backed tmux/k8s providers, so
-	// hybrid-routed sessions flow through the seams like every other path.
-	local := sessiontmux.NewSeamBackedWithConfig(tmuxConfigFromSession(sc, cityName, cityPath))
-	remote, err := k8sProviderFromSession(sc.K8s, cityName)
-	if err != nil {
-		return nil, fmt.Errorf("hybrid: k8s backend: %w", err)
-	}
-	pattern := sc.RemoteMatch
+// hybridRemoteMatch returns the effective substring pattern for the hybrid
+// session provider: GC_HYBRID_REMOTE_MATCH when set, else sc.RemoteMatch.
+func hybridRemoteMatch(sc config.SessionConfig) string {
 	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
-		pattern = v
+		return v
 	}
+	return sc.RemoteMatch
+}
+
+// hybridSessionRoutesRemote reports whether sessionName routes to the remote
+// backend under the hybrid provider for the given match pattern. An empty
+// pattern routes every session to local tmux, matching newHybridProvider.
+func hybridSessionRoutesRemote(sessionName, remoteMatch string) bool {
+	return remoteMatch != "" && strings.Contains(sessionName, remoteMatch)
+}
+
+// newHybridProvider constructs a composite provider that routes sessions to
+// local tmux or a remote backend (sc.RemoteProvider, default "k8s") resolved
+// through reg (the city's runtime registry, defaulting to runtimeRegistry).
+// The sc.RemoteMatch substring (overridden by GC_HYBRID_REMOTE_MATCH) controls
+// which session names go remote; if unset, all sessions route to local tmux.
+func newHybridProvider(reg *registry.Registry, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	if reg == nil {
+		reg = runtimeRegistry
+	}
+	local := sessiontmux.NewSeamBackedWithConfig(tmuxConfigFromSession(sc, cityName, cityPath))
+	remoteName := sc.EffectiveRemoteProvider()
+	if remoteName == "hybrid" {
+		return nil, fmt.Errorf("hybrid: remote_provider cannot be %q", remoteName)
+	}
+	if remoteName == "tmux" {
+		return nil, fmt.Errorf("hybrid: remote_provider cannot be %q (tmux is already the local backend)", remoteName)
+	}
+	if !reg.Resolves(remoteName) {
+		return nil, fmt.Errorf("hybrid: unknown remote_provider %q", remoteName)
+	}
+	remote, err := reg.New(remoteName, sc, cityName, cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("hybrid: %s backend: %w", remoteName, err)
+	}
+	pattern := hybridRemoteMatch(sc)
 	return sessionhybrid.New(local, remote, func(name string) bool {
-		return pattern != "" && strings.Contains(name, pattern)
+		return hybridSessionRoutesRemote(name, pattern)
 	}), nil
 }
 

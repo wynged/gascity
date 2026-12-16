@@ -28,15 +28,29 @@ const (
 // deliver. TemplateParams projects onto it for the reconciler; the worker
 // resolvers build it from the session and its agent.
 type startupPromptSource struct {
-	TemplateName     string
-	SessionName      string
-	InstanceName     string
-	Prompt           string
-	IsACP            bool
-	ResolvedProvider *config.ResolvedProvider
-	HintNudge        string
-	RuntimeName      string
-	CityRuntimes     map[string]config.DiscoveredRuntime
+	TemplateName         string
+	SessionName          string
+	InstanceName         string
+	Prompt               string
+	IsACP                bool
+	ResolvedProvider     *config.ResolvedProvider
+	HintNudge            string
+	RuntimeName          string
+	HybridRemoteProvider string
+	HybridRemoteMatch    string
+	CityRuntimes         map[string]config.DiscoveredRuntime
+}
+
+func (s startupPromptSource) hybridRouting() hybridRoutingContext {
+	return hybridRoutingContext{
+		SessionName:    s.SessionName,
+		RemoteProvider: s.HybridRemoteProvider,
+		RemoteMatch:    s.HybridRemoteMatch,
+	}
+}
+
+func (s startupPromptSource) effectiveRuntime() string {
+	return s.hybridRouting().resolve(s.RuntimeName)
 }
 
 // configuredMode names the prompt-delivery mode the source's provider is
@@ -77,7 +91,7 @@ type startupPromptPlan struct {
 // (fallback to the nudge, or a hard failure on a runtime with no fallback,
 // ga-q8wgom.1.1) is identical for every launch builder.
 func planStartupPrompt(src startupPromptSource, launch startupPromptLaunch) (startupPromptPlan, error) {
-	delivery, err := promptDelivery(src.Prompt, src.IsACP, src.ResolvedProvider, src.HintNudge, src.RuntimeName, src.CityRuntimes)
+	delivery, err := promptDelivery(src.Prompt, src.IsACP, src.ResolvedProvider, src.HintNudge, src.RuntimeName, src.hybridRouting(), src.CityRuntimes)
 	if err != nil {
 		logOversizedPromptDelivery(slog.Default().Error,
 			"startup prompt exceeds argv-safety threshold; no fallback delivery available",
@@ -137,14 +151,16 @@ func (p startupPromptPlan) applyTo(cfg *runtime.Config) {
 // inputs of the shared delivery decision.
 func (tp TemplateParams) startupPromptSource() startupPromptSource {
 	return startupPromptSource{
-		TemplateName:     tp.TemplateName,
-		SessionName:      tp.SessionName,
-		InstanceName:     tp.InstanceName,
-		Prompt:           tp.Prompt,
-		IsACP:            tp.IsACP,
-		ResolvedProvider: tp.ResolvedProvider,
-		HintNudge:        tp.Hints.Nudge,
-		RuntimeName:      tp.EffectiveSessionProvider,
-		CityRuntimes:     tp.CityRuntimes,
+		TemplateName:         tp.TemplateName,
+		SessionName:          tp.SessionName,
+		InstanceName:         tp.InstanceName,
+		Prompt:               tp.Prompt,
+		IsACP:                tp.IsACP,
+		ResolvedProvider:     tp.ResolvedProvider,
+		HintNudge:            tp.Hints.Nudge,
+		RuntimeName:          tp.EffectiveSessionProvider,
+		HybridRemoteProvider: tp.HybridRemoteProvider,
+		HybridRemoteMatch:    tp.HybridRemoteMatch,
+		CityRuntimes:         tp.CityRuntimes,
 	}
 }

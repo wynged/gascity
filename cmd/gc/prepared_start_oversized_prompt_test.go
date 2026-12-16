@@ -98,6 +98,161 @@ func TestPreparedStartOversizedPromptFallsBackOnNudgeCapableRuntime(t *testing.T
 	}
 }
 
+func TestPreparedStartOversizedPromptHybridFollowsRemoteProvider(t *testing.T) {
+	oversizedPrompt := repeatToBytes("a", maxPromptSuffixRawBytes)
+
+	t.Run("hybrid with ssh remote hard-fails remote-matched session", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "city--remote-worker-1", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "city--remote-worker-1",
+				Command:                  "claude",
+				Prompt:                   oversizedPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteProvider:     "ssh:worker-host",
+				HybridRemoteMatch:        "--remote-",
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
+			t.Fatalf("buildPreparedStart(hybrid+ssh remote) error = %v, want errors.Is(errOversizedPromptUnsupportedRuntime)", err)
+		}
+		if prepared != nil {
+			t.Errorf("buildPreparedStart(hybrid+ssh remote) returned non-nil prepared start on hard-fail")
+		}
+	})
+
+	t.Run("hybrid with ssh remote falls back to nudge for local-unmatched session", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "city--local-worker-1", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "city--local-worker-1",
+				Command:                  "claude",
+				Prompt:                   oversizedPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteProvider:     "ssh:worker-host",
+				HybridRemoteMatch:        "--remote-",
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if err != nil {
+			t.Fatalf("buildPreparedStart(hybrid+ssh local) unexpected error: %v", err)
+		}
+		if len(prepared.cfg.PromptSuffix) > 0 || !strings.Contains(prepared.cfg.Nudge, oversizedPrompt) || !prepared.promptDelivered {
+			t.Errorf("buildPreparedStart(hybrid+ssh local) did not fall back to nudge cleanly: suffixLen=%d delivered=%v", len(prepared.cfg.PromptSuffix), prepared.promptDelivered)
+		}
+	})
+
+	t.Run("hybrid with default k8s remote falls back to nudge for remote-matched session", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "city--k8s-worker-1", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "city--k8s-worker-1",
+				Command:                  "claude",
+				Prompt:                   oversizedPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteMatch:        "--k8s-",
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if err != nil {
+			t.Fatalf("buildPreparedStart(hybrid default) unexpected error: %v", err)
+		}
+		if len(prepared.cfg.PromptSuffix) > 0 || !strings.Contains(prepared.cfg.Nudge, oversizedPrompt) || !prepared.promptDelivered {
+			t.Errorf("buildPreparedStart(hybrid default) did not fall back to nudge cleanly: suffixLen=%d delivered=%v", len(prepared.cfg.PromptSuffix), prepared.promptDelivered)
+		}
+	})
+}
+
+func TestPreparedStartHybridPackRemoteSmallPromptRoutesPerSession(t *testing.T) {
+	const smallPrompt = "claim your bead and run it"
+	packRuntimes := map[string]config.DiscoveredRuntime{
+		"remotepack": {Name: "remotepack"},
+	}
+
+	t.Run("remote-matched session puts small prompt on Nudge, never PromptSuffix", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "city--remote-worker-1", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "city--remote-worker-1",
+				Command:                  "claude",
+				Prompt:                   smallPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteProvider:     "remotepack",
+				HybridRemoteMatch:        "--remote-",
+				CityRuntimes:             packRuntimes,
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if err != nil {
+			t.Fatalf("buildPreparedStart(hybrid+pack remote) unexpected error: %v", err)
+		}
+		if prepared.cfg.PromptSuffix != "" || prepared.cfg.PromptFlag != "" {
+			t.Errorf("hybrid+pack remote must not put prompt on PromptSuffix/PromptFlag, got suffix=%q flag=%q", prepared.cfg.PromptSuffix, prepared.cfg.PromptFlag)
+		}
+		if !strings.Contains(prepared.cfg.Nudge, smallPrompt) || !prepared.promptDelivered || prepared.cfg.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("hybrid+pack remote must deliver prompt on Nudge with delivered marker, got nudge=%q delivered=%v env=%v", prepared.cfg.Nudge, prepared.promptDelivered, prepared.cfg.Env)
+		}
+	})
+
+	t.Run("local-unmatched session keeps argv PromptSuffix on tmux", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "city--local-worker-1", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "city--local-worker-1",
+				Command:                  "claude",
+				Prompt:                   smallPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteProvider:     "remotepack",
+				HybridRemoteMatch:        "--remote-",
+				CityRuntimes:             packRuntimes,
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if err != nil {
+			t.Fatalf("buildPreparedStart(hybrid+pack local) unexpected error: %v", err)
+		}
+		if !strings.Contains(prepared.cfg.PromptSuffix, smallPrompt) || prepared.cfg.Nudge != "" || !prepared.promptDelivered {
+			t.Errorf("hybrid+pack local must keep argv PromptSuffix on tmux, got suffix=%q nudge=%q delivered=%v", prepared.cfg.PromptSuffix, prepared.cfg.Nudge, prepared.promptDelivered)
+		}
+	})
+}
+
 // TestPreparedStartOversizedPromptByteExactWithEmbeddedQuotesAndNewlines
 // covers the realistic Claude/Codex-family regression called for by
 // ga-q8wgom.1.1: a 100-150KB prompt containing embedded single quotes, double

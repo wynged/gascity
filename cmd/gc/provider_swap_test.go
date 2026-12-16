@@ -54,6 +54,9 @@ func TestCarriedSessionLegs(t *testing.T) {
 		{name: "unrelated pack runtime change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Runtimes["box"] = config.DiscoveredRuntime{Command: "box-b"} }), want: composed},
 		{name: "socket change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.Socket = "t" }), want: sessionLegs{acp: acp}},
 		{name: "remote match change", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteMatch = "k8s" }), want: sessionLegs{acp: acp}},
+		{name: "hybrid remote provider change", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "ssh:worker-host" }), want: sessionLegs{acp: acp}},
+		{name: "hybrid default remote provider spelling", old: composed, oldName: "hybrid", newName: "hybrid", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "k8s" }), want: composed},
+		{name: "non-hybrid remote provider change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.RemoteProvider = "ssh:worker-host" }), want: composed},
 		{name: "non-endpoint session setting", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.SetupTimeout = "30s" }), want: composed},
 		{name: "k8s secret projection change", old: composed, oldName: "k8s", newName: "k8s", newCfg: city(func(c *config.City) {
 			c.Session.K8s.SecretEnv = []config.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}}
@@ -70,6 +73,16 @@ func TestCarriedSessionLegs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("hybrid remote pack runtime declaration change", func(t *testing.T) {
+		oldCfg := city(func(c *config.City) { c.Session.RemoteProvider = "box" })
+		newCfg := city(func(c *config.City) {
+			c.Session.RemoteProvider = "box"
+			c.Runtimes["box"] = config.DiscoveredRuntime{Command: "box-b"}
+		})
+		if got := carriedSessionLegs(composed, oldCfg, newCfg, "hybrid", "hybrid"); got != (sessionLegs{acp: acp}) {
+			t.Fatalf("carried = %+v, want only acp", got)
+		}
+	})
 }
 
 // Kills: a swap that stops a runtime its carried leg still serves (J38), one

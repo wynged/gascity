@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,4 +293,98 @@ func TestBuildT3BridgeStartupEnvelopeOnlyForT3Provider(t *testing.T) {
 	if got := buildT3BridgeStartupEnvelope(t3, "prompt"); len(got) == 0 {
 		t.Fatal("buildT3BridgeStartupEnvelope(t3) = empty, want envelope")
 	}
+}
+
+func TestResolveTemplateHybridPackRemotePromptDelivery(t *testing.T) {
+	cityDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cityDir, "prompts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cityDir, "prompts", "worker.md"), []byte("run the assigned bead"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	providers := config.BuiltinProviders()
+	lookPath := func(name string) (string, error) { return "/bin/" + name, nil }
+
+	resolve := func(t *testing.T, agentName, remoteMatch, envMatch string) (TemplateParams, promptDeliveryResult) {
+		t.Helper()
+		t.Setenv("GC_HYBRID_REMOTE_MATCH", envMatch)
+		city := &config.City{
+			Workspace: config.Workspace{Name: "city"},
+			Session: config.SessionConfig{
+				Provider:       "hybrid",
+				RemoteProvider: "remotepack",
+				RemoteMatch:    remoteMatch,
+			},
+			Runtimes: map[string]config.DiscoveredRuntime{
+				"remotepack": {Name: "remotepack"},
+			},
+		}
+		cfgAgent := &config.Agent{
+			Name:           agentName,
+			Provider:       "claude",
+			PromptTemplate: "prompts/worker.md",
+		}
+		bp := &agentBuildParams{
+			cityName:        "city",
+			cityPath:        cityDir,
+			workspace:       &city.Workspace,
+			providers:       providers,
+			lookPath:        lookPath,
+			fs:              fsys.OSFS{},
+			rigs:            []config.Rig{},
+			beaconTime:      testBeaconTime,
+			beadNames:       make(map[string]string),
+			sessionProvider: "hybrid",
+			city:            city,
+			stderr:          io.Discard,
+		}
+		tp, err := resolveTemplate(bp, cfgAgent, agentName, nil)
+		if err != nil {
+			t.Fatalf("resolveTemplate(%s): %v", agentName, err)
+		}
+		cfg, delivery, err := templateParamsToConfigWithDelivery(tp)
+		if err != nil {
+			t.Fatalf("templateParamsToConfigWithDelivery(%s): %v", agentName, err)
+		}
+		// Verify cfg mirrors delivery.
+		if cfg.PromptSuffix != delivery.PromptSuffix || cfg.Nudge != delivery.Nudge {
+			t.Fatalf("cfg payload diverged from delivery result")
+		}
+		return tp, delivery
+	}
+
+	t.Run("remote-matched session via config routes small prompt to nudge", func(t *testing.T) {
+		tp, d := resolve(t, "remote-worker", "remote-", "")
+		if tp.HybridRemoteMatch != "remote-" {
+			t.Fatalf("HybridRemoteMatch = %q, want %q", tp.HybridRemoteMatch, "remote-")
+		}
+		if d.PromptSuffix != "" || d.PromptFlag != "" {
+			t.Errorf("remote-matched hybrid+pack must not set PromptSuffix/PromptFlag, got suffix=%q flag=%q", d.PromptSuffix, d.PromptFlag)
+		}
+		if !d.Delivered || d.EffectiveMode != "nudge" || !strings.Contains(d.Nudge, "run the assigned bead") {
+			t.Errorf("remote-matched hybrid+pack delivery = %+v, want nudge delivery", d)
+		}
+	})
+
+	t.Run("local-unmatched session via config keeps argv PromptSuffix", func(t *testing.T) {
+		_, d := resolve(t, "local-worker", "remote-", "")
+		if !d.Delivered || d.EffectiveMode != "argv" || !strings.Contains(d.PromptSuffix, "run the assigned bead") || d.Nudge != "" {
+			t.Errorf("local-unmatched hybrid+pack delivery = %+v, want argv delivery on tmux", d)
+		}
+	})
+
+	t.Run("GC_HYBRID_REMOTE_MATCH overrides config remote_match", func(t *testing.T) {
+		tp, d := resolve(t, "env-worker", "remote-", "env-")
+		if tp.HybridRemoteMatch != "env-" {
+			t.Fatalf("HybridRemoteMatch = %q, want %q", tp.HybridRemoteMatch, "env-")
+		}
+		if d.PromptSuffix != "" || !d.Delivered || d.EffectiveMode != "nudge" || !strings.Contains(d.Nudge, "run the assigned bead") {
+			t.Errorf("env-matched hybrid+pack delivery = %+v, want nudge delivery", d)
+		}
+		_, dOld := resolve(t, "remote-worker", "remote-", "env-")
+		if dOld.EffectiveMode != "argv" || !strings.Contains(dOld.PromptSuffix, "run the assigned bead") {
+			t.Errorf("overridden match must fall back to local tmux argv, got %+v", dOld)
+		}
+	})
 }
