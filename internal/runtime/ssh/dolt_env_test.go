@@ -200,6 +200,40 @@ func TestProjectedSSHDoltEnv_OmitsDoltForEmptyTargetWithoutManagedLocalMarker(t 
 	}
 }
 
+// A managed city whose controller resolved no port to withhold sends the
+// session no Dolt target at all; with a box port configured the box must still
+// be pointed at the tunnel, or box-side gc starts its own Dolt (gs-5l6).
+func TestProjectedSSHDoltEnv_ProjectsEmptyTargetToBoxPortWhenConfigured(t *testing.T) {
+	cfgEnv := runtimetest.WithheldManagedDoltEnv()
+	cfgEnv["GC_AGENT"] = "worker"
+	cfgEnv["GC_DOLT_MANAGED_LOCAL"] = ""
+
+	got, err := projectSessionEnv(cfgEnv, "33399")
+	if err != nil {
+		t.Fatalf("projectSessionEnv: %v", err)
+	}
+	want := map[string]string{
+		"GC_DOLT_HOST":           "127.0.0.1",
+		"GC_DOLT_PORT":           "33399",
+		"BEADS_DOLT_SERVER_HOST": "127.0.0.1",
+		"BEADS_DOLT_SERVER_PORT": "33399",
+		"BEADS_DOLT_AUTO_START":  "0",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	for _, key := range []string{"GC_DOLT_MANAGED_LOCAL", "BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_PORT"} {
+		if v, ok := got[key]; ok {
+			t.Errorf("%s = %q reached the box", key, v)
+		}
+	}
+	if got["GC_AGENT"] != "worker" {
+		t.Errorf("GC_AGENT = %q, want worker", got["GC_AGENT"])
+	}
+}
+
 func TestProjectedSSHDoltEnv_PreservesExplicitRemoteHost(t *testing.T) {
 	tests := []struct {
 		name string

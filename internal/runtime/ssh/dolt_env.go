@@ -91,6 +91,14 @@ func controllerLocalDoltHost(host string) bool {
 // valid boxPort configured, projection fails loudly rather than letting bd
 // auto-start a local Dolt server on the box.
 //
+// A session env that names no target at all (no host, port, socket or
+// marker) is also what a managed city's sessions get when the controller
+// resolved no port to withhold: local bd then reads the scope's .beads
+// config. On the box that config cannot reach the controller's Dolt, and
+// box-side gc would start its own managed server. So when a box port is
+// configured, an empty target is projected to the tunnel like a withheld one;
+// without a box port it projects nothing (a scope with no Dolt).
+//
 // Explicit non-local GC_DOLT_HOST values pass through unchanged (still setting
 // BEADS_DOLT_SERVER_HOST/PORT mirrors and BEADS_DOLT_AUTO_START=0) and do not
 // require boxPort. An empty host, port, and socket without
@@ -103,7 +111,7 @@ func projectedSSHDoltEnv(cfgEnv map[string]string, boxPort string) (map[string]s
 	boxPort = strings.TrimSpace(boxPort)
 
 	switch {
-	case host == "" && port == "" && socket == "" && !managedLocal:
+	case host == "" && port == "" && socket == "" && !managedLocal && boxPort == "":
 		return map[string]string{}, nil
 	case host != "" && port == "":
 		return nil, fmt.Errorf("requires both GC_DOLT_HOST and GC_DOLT_PORT when GC_DOLT_HOST is set")
