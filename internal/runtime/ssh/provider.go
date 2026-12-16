@@ -251,6 +251,9 @@ const defaultRemoteShell = "/bin/sh"
 // Start launches the session command in a new tmux session named name on the
 // box and runs the configured startup orchestration:
 //
+//   - If cfg.WorkDir is set, it is created on the box (`mkdir -p`) BEFORE
+//     PreStart and new-session, matching cmd/gc's resolveConfiguredWorkDir on
+//     the controller host; a failure aborts startup.
 //   - PreStart commands run on the box BEFORE session creation; a failure
 //     aborts (the agent never launches into an unprepared workdir).
 //   - new-session creates the tmux session. A name that already exists fails
@@ -283,14 +286,7 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 		return fmt.Errorf("%w: ssh session %q", runtime.ErrSessionExists, name)
 	}
 
-	args := []string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name}
-	if cfg.WorkDir != "" {
-		args = append(args, "-c", cfg.WorkDir)
-	}
-	for _, k := range sortedKeys(cfg.Env) {
-		args = append(args, "-e", k+"="+cfg.Env[k])
-	}
-	args = append(args, resolveCommand(cfg))
+	args := newSessionArgs(name, cfg)
 
 	// Secret env values never travel in a command line — not the box's, not this
 	// ssh client's. They are staged into private files on the box and referenced
@@ -302,6 +298,12 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 		return fmt.Errorf("ssh start %q: %w", name, startStepErr(ctx, "staging session env", err))
 	}
 	defer p.cleanupStagedEnv(ctx, name, staged)
+
+	// Ensure WorkDir exists on the box before PreStart (whose prelude cd's into
+	// it) and before new-session (-c falls back to $HOME when missing).
+	if err := p.ensureWorkDir(ctx, name, cfg.WorkDir); err != nil {
+		return fmt.Errorf("ssh start %q: %w", name, err)
+	}
 
 	// Setup steps run on the box with the session WorkDir as cwd and the session
 	// env (cfg.Env + GC_SESSION) exported — matching the local tmux adapter's
@@ -346,6 +348,45 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 
 	if cfg.Nudge != "" {
 		_ = p.Nudge(name, runtime.TextContent(cfg.Nudge))
+	}
+	return nil
+}
+
+// newSessionArgs builds the tmux new-session argv for Start.
+func newSessionArgs(name string, cfg runtime.Config) []string {
+	args := []string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name}
+	if cfg.WorkDir != "" {
+		args = append(args, "-c", cfg.WorkDir)
+	}
+	for _, k := range sortedKeys(cfg.Env) {
+		args = append(args, "-e", k+"="+cfg.Env[k])
+	}
+	return append(args, resolveCommand(cfg))
+}
+
+// ensureWorkDir creates workDir (and any missing parents) on the box before
+// PreStart and new-session run, matching cmd/gc's resolveConfiguredWorkDir on
+// the controller host. An empty workDir is a no-op. Passing workDir as a
+// single argv element after "--" relies on [sshArgs]'s [shellQuote] so spaces
+// and shell metacharacters reach mkdir literally.
+func (p *Provider) ensureWorkDir(ctx context.Context, name, workDir string) error {
+	if workDir == "" {
+		return nil
+	}
+	out, code, err := p.conn.Exec(ctx, name, []string{"mkdir", "-p", "--", workDir})
+	p.noteTransport(err)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("creating workdir %q: %w", workDir, ctxErr)
+		}
+		return fmt.Errorf("creating workdir %q: %w", workDir, err)
+	}
+	if code != 0 {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("creating workdir %q: mkdir -p exited %d: %s", workDir, code, detail)
+		}
+		return fmt.Errorf("creating workdir %q: mkdir -p exited %d", workDir, code)
 	}
 	return nil
 }

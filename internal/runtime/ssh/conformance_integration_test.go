@@ -385,3 +385,54 @@ func TestSSHProviderAgentPaneOnRealTmux(t *testing.T) {
 		t.Errorf("human pane received %q, want only the sentinel", got)
 	}
 }
+
+// Start creates a non-existent WorkDir (including nested parents and spaces /
+// shell metacharacters) on the box before running PreStart and launching the
+// tmux session, so setupPrelude's cd and tmux new-session -c both land in it.
+func TestSSHProviderCreatesNonExistentWorkDirBeforePreStartOnRealTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	p := NewProvider(sshConformanceEndpoint(t))
+	p.postStartSettle = 0
+	ctx := context.Background()
+
+	base := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	sentinel := filepath.Join(base, "injected")
+	workDir := filepath.Join(base, "nested dir", "a'b $HOME; touch "+sentinel, "worktree")
+	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
+		t.Fatalf("workDir %q already exists before Start", workDir)
+	}
+	const name = "ssh-workdir-create"
+	cfg := runtime.Config{
+		Command:  "sleep 300",
+		WorkDir:  workDir,
+		PreStart: []string{"pwd > prestart-cwd.txt"},
+	}
+	if err := p.Start(ctx, name, cfg); err != nil {
+		t.Fatalf("Start with non-existent WorkDir: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Stop(name) })
+
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("shell metacharacter in WorkDir executed: sentinel %q exists (err=%v)", sentinel, err)
+	}
+
+	gotPreStartCWD, err := os.ReadFile(filepath.Join(workDir, "prestart-cwd.txt"))
+	if err != nil {
+		t.Fatalf("reading pre_start marker in %q: %v", workDir, err)
+	}
+	if got := strings.TrimSpace(string(gotPreStartCWD)); got != workDir {
+		t.Errorf("pre_start pwd = %q, want %q", got, workDir)
+	}
+	panePath, code, err := p.tmux(ctx, name, "display-message", "-p", "-t", "="+name+":", "#{pane_current_path}")
+	if err != nil || code != 0 {
+		t.Fatalf("display-message pane_current_path: code=%d err=%v", code, err)
+	}
+	if got := strings.TrimSpace(panePath); got != workDir {
+		t.Errorf("tmux pane_current_path = %q, want %q", got, workDir)
+	}
+}
