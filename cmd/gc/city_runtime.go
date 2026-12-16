@@ -2902,7 +2902,7 @@ func (cr *CityRuntime) reloadConfigTraced(
 		newProviderName = sessionProviderRuntimeDefault
 	}
 	compositionChanged := sessionTransportCompositionChanged(cr.cfg, nextCfg, newProviderName)
-	if newProviderName != *lastProviderName || packRuntimeDeclarationChanged(cr.cfg, nextCfg, newProviderName) || compositionChanged {
+	if newProviderName != *lastProviderName || packRuntimeDeclarationChanged(cr.cfg, nextCfg, newProviderName) || hybridRemoteBackendChanged(cr.cfg, nextCfg, newProviderName) || compositionChanged {
 		// Build through the transport resolver, not the bare registry, so a city
 		// that routes some sessions to ACP keeps its auto composition. Legs the
 		// swap leaves unchanged carry over, so their runtimes stay reachable

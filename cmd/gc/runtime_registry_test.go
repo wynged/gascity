@@ -550,3 +550,132 @@ func TestRuntimeRegistryExecRuntimesCarryTheSetupBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestNewSessionProviderForCityByName_HybridSSHRoutesByName(t *testing.T) {
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+	sc := config.SessionConfig{
+		RemoteMatch:    "--hill-",
+		RemoteProvider: "ssh:gcagent@hill:2222",
+	}
+	sp, err := newSessionProviderForCityByName(nil, "hybrid", sc, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("newSessionProviderForCityByName(hybrid+ssh): %v", err)
+	}
+	assertProviderPkg(t, sp, "hybrid")
+
+	router, ok := sp.(runtime.Router)
+	if !ok {
+		t.Fatalf("hybrid provider %T does not implement runtime.Router", sp)
+	}
+	remoteRoute := router.RouteFor("rig--hill-weaver-1")
+	if !remoteRoute.Known || remoteRoute.Label != "remote" {
+		t.Fatalf("RouteFor(remote) = %+v, want known remote", remoteRoute)
+	}
+	assertProviderPkg(t, remoteRoute.Provider, "ssh")
+
+	localRoute := router.RouteFor("rig--local-weaver-1")
+	if !localRoute.Known || localRoute.Label != "local" {
+		t.Fatalf("RouteFor(local) = %+v, want known local", localRoute)
+	}
+	assertProviderPkg(t, localRoute.Provider, "tmux")
+
+	// GC_HYBRID_REMOTE_MATCH overrides sc.RemoteMatch.
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "--env-")
+	spEnv, err := newSessionProviderForCityByName(nil, "hybrid", sc, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("newSessionProviderForCityByName(hybrid+ssh env): %v", err)
+	}
+	envRouter := spEnv.(runtime.Router)
+	if got := envRouter.RouteFor("rig--hill-weaver-1").Label; got != "local" {
+		t.Errorf("env override: RouteFor(--hill-) label = %q, want local", got)
+	}
+	if got := envRouter.RouteFor("rig--env-weaver-1").Label; got != "remote" {
+		t.Errorf("env override: RouteFor(--env-) label = %q, want remote", got)
+	}
+}
+
+func TestNewSessionProviderForCityByName_HybridDefaultRemoteIsK8s(t *testing.T) {
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+	// Without a usable kubeconfig, default hybrid must attempt the k8s backend.
+	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "nonexistent-kubeconfig"))
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "")
+	t.Setenv("HOME", t.TempDir())
+	if _, err := newSessionProviderForCityByName(nil, "hybrid", config.SessionConfig{}, "city", t.TempDir()); err == nil || !strings.Contains(err.Error(), "hybrid: k8s backend:") {
+		t.Fatalf("default hybrid without kubeconfig: err = %v, want hybrid: k8s backend error", err)
+	}
+
+	// With a stubbed k8s registration on a cloned registry, verify empty
+	// RemoteProvider resolves "k8s" and routes matching sessions to it.
+	reg := runtimeRegistry.Clone()
+	fakeK8s := runtime.NewFake()
+	k8sCalled := false
+	if err := reg.Replace("k8s", func(_ string, _ config.SessionConfig, _, _ string) (runtime.Provider, error) {
+		k8sCalled = true
+		return fakeK8s, nil
+	}); err != nil {
+		t.Fatalf("Replace(k8s): %v", err)
+	}
+	sp, err := newHybridProvider(reg, config.SessionConfig{RemoteMatch: "--pod-"}, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("newHybridProvider: %v", err)
+	}
+	if !k8sCalled {
+		t.Fatal("default hybrid did not resolve the k8s registry entry")
+	}
+	router := sp.(runtime.Router)
+	if got := router.RouteFor("rig--pod-1").Provider; got != fakeK8s {
+		t.Fatalf("RouteFor(--pod-1) = %T, want stubbed k8s fake", got)
+	}
+	assertProviderPkg(t, router.RouteFor("rig--local-1").Provider, "tmux")
+}
+
+func TestNewSessionProviderForCityByName_HybridPackRemoteRuntime(t *testing.T) {
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+	marker := filepath.Join(t.TempDir(), "ops.log")
+	script := writeRPPScript(t, fmt.Sprintf(`echo "$1" >> %q
+case "$1" in is-running) echo false ;; *) exit 2 ;; esac
+`, marker))
+	cfg := &config.City{Runtimes: map[string]config.DiscoveredRuntime{
+		"hillpack": {Name: "hillpack", Command: script, PackName: "hill", PackDir: filepath.Dir(script)},
+	}}
+	sc := config.SessionConfig{
+		RemoteMatch:    "--hill-",
+		RemoteProvider: "hillpack",
+	}
+	sp, err := newSessionProviderForCityByName(cfg, "hybrid", sc, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("newSessionProviderForCityByName(hybrid+pack): %v", err)
+	}
+	router := sp.(runtime.Router)
+	assertProviderPkg(t, router.RouteFor("rig--hill-1").Provider, "exec")
+	assertProviderPkg(t, router.RouteFor("rig--local-1").Provider, "tmux")
+
+	sp.IsRunning("rig--hill-1")
+	data, err := os.ReadFile(marker)
+	if err != nil || !strings.Contains(string(data), "is-running") {
+		t.Fatalf("pack remote script ops = %q, err = %v; want is-running", data, err)
+	}
+}
+
+func TestNewSessionProviderForCityByName_HybridRejectsInvalidRemoteProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		remoteProvider string
+		wantErr        string
+	}{
+		{"self-recursion", "hybrid", `remote_provider cannot be "hybrid"`},
+		{"unknown", "definitely-not-a-runtime", `unknown remote_provider "definitely-not-a-runtime"`},
+		{"bad ssh endpoint", "ssh:", `hybrid: ssh: backend:`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := newSessionProviderForCityByName(nil, "hybrid", config.SessionConfig{
+				RemoteMatch:    "--hill-",
+				RemoteProvider: tc.remoteProvider,
+			}, "city", t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

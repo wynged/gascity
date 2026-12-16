@@ -3156,7 +3156,12 @@
         },
         "remote_match": {
           "type": "string",
-          "description": "RemoteMatch is a substring pattern for the hybrid provider to route\nsessions to the remote (K8s) backend. Sessions whose names contain\nthis pattern go to K8s; all others stay local (tmux).\nOverridden by the GC_HYBRID_REMOTE_MATCH env var if set."
+          "description": "RemoteMatch is a substring pattern for the hybrid provider to route\nsessions to the remote backend (remote_provider, default \"k8s\"). Sessions\nwhose names contain this pattern go to the remote backend; all others\nstay local (tmux). Overridden by the GC_HYBRID_REMOTE_MATCH env var if\nset."
+        },
+        "remote_provider": {
+          "type": "string",
+          "description": "RemoteProvider selects the remote backend for the hybrid session provider\n(for example, \"k8s\", \"ssh:hill\", or a pack-declared runtime name),\nresolved through the city's runtime registry. Defaults to \"k8s\" when\nempty so existing hybrid cities remain unchanged.",
+          "default": "k8s"
         },
         "program_status": {
           "type": "string",

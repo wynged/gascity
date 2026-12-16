@@ -60,13 +60,29 @@ func carriedSessionLegs(old sessionLegs, oldCfg, newCfg *config.City, oldName, n
 		return carried
 	}
 	if oldName == newName && !packRuntimeDeclarationChanged(oldCfg, newCfg, newName) &&
-		oldCfg.Session.Socket == newCfg.Session.Socket && oldCfg.Session.RemoteMatch == newCfg.Session.RemoteMatch {
+		oldCfg.Session.Socket == newCfg.Session.Socket && oldCfg.Session.RemoteMatch == newCfg.Session.RemoteMatch &&
+		!hybridRemoteBackendChanged(oldCfg, newCfg, newName) {
 		carried.base = old.base
 	}
 	if acpProviderConfig(oldCfg.Session.ACP) == acpProviderConfig(newCfg.Session.ACP) {
 		carried.acp = old.acp
 	}
 	return carried
+}
+
+// hybridRemoteBackendChanged reports whether a reload changed the remote
+// backend of a hybrid session provider (either its effective remote_provider
+// name or the pack runtime declaration behind it).
+func hybridRemoteBackendChanged(oldCfg, newCfg *config.City, providerName string) bool {
+	if providerName != "hybrid" || oldCfg == nil || newCfg == nil {
+		return false
+	}
+	oldRemote := oldCfg.Session.EffectiveRemoteProvider()
+	newRemote := newCfg.Session.EffectiveRemoteProvider()
+	if oldRemote != newRemote {
+		return true
+	}
+	return packRuntimeDeclarationChanged(oldCfg, newCfg, newRemote)
 }
 
 // listSessionLegs lists the running names on each leg of sp. Any leg's error,

@@ -151,8 +151,10 @@ func v2SessionRuntimeRefusal(cfg *config.City, cityPath string, reg *registry.Re
 	}
 	feature, parityPR := "the "+name+" session runtime", ""
 	switch {
-	case name == "k8s" || name == "hybrid": // hybrid's remote leg is k8s
+	case name == "k8s":
 		parityPR = "PAR-K8S"
+	case name == "hybrid":
+		parityPR = v2HybridRemoteParityPR(cfg.Session.EffectiveRemoteProvider())
 	case name == "herdr":
 		parityPR = "PAR-HERDR"
 	case name == "t3bridge":
@@ -165,4 +167,23 @@ func v2SessionRuntimeRefusal(cfg *config.City, cityPath string, reg *registry.Re
 		feature = "unsupported session runtime"
 	}
 	return latchRefusal{Feature: feature, Config: fmt.Sprintf("[session] provider = %q", name), ParityPR: parityPR}, true
+}
+
+// v2HybridRemoteParityPR maps a hybrid city's configured remote backend
+// (default "k8s") to the parity PR that gates v2 support for that remote leg,
+// or "" when no parity slice covers it.
+func v2HybridRemoteParityPR(remote string) string {
+	switch {
+	case remote == "k8s":
+		return "PAR-K8S"
+	case strings.HasPrefix(remote, "ssh:"):
+		return "PAR-SSH"
+	case remote == "herdr":
+		return "PAR-HERDR"
+	case remote == "t3bridge",
+		strings.HasPrefix(remote, "exec:") && isLegacyT3BridgeExecScript(strings.TrimPrefix(remote, "exec:")):
+		return "PAR-T3"
+	default:
+		return ""
+	}
 }

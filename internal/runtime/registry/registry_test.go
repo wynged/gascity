@@ -322,3 +322,35 @@ func TestCloneKeepsHostCapabilities(t *testing.T) {
 		t.Fatalf("clone fallback HostCapabilities = %+v, want %+v", caps, want)
 	}
 }
+
+func TestReplaceRebindsExistingNameWithoutMutatingSource(t *testing.T) {
+	r := New()
+	orig, origCalls := fakeFactory(t)
+	next, nextCalls := fakeFactory(t)
+	if err := r.Register("hybrid", orig); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := r.Replace("", next); err == nil {
+		t.Fatal("Replace with empty name succeeded, want error")
+	}
+	if err := r.Replace("hybrid", nil); err == nil {
+		t.Fatal("Replace with nil factory succeeded, want error")
+	}
+	if err := r.Replace("missing", next); err == nil {
+		t.Fatal("Replace for unregistered name succeeded, want error")
+	}
+
+	c := r.Clone()
+	if err := c.Replace("hybrid", next); err != nil {
+		t.Fatalf("Clone Replace: %v", err)
+	}
+	if _, err := c.New("hybrid", config.SessionConfig{}, "city", t.TempDir()); err != nil {
+		t.Fatalf("clone New: %v", err)
+	}
+	if _, err := r.New("hybrid", config.SessionConfig{}, "city", t.TempDir()); err != nil {
+		t.Fatalf("source New: %v", err)
+	}
+	if *origCalls != 1 || *nextCalls != 1 {
+		t.Fatalf("calls orig=%d next=%d, want 1 and 1", *origCalls, *nextCalls)
+	}
+}

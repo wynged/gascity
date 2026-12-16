@@ -101,6 +101,25 @@ func (r *Registry) Register(name string, f Factory, opts ...Option) error {
 	return nil
 }
 
+// Replace rebinds an already-registered exact selection name to a new factory.
+// Blank names, nil factories, and names not yet registered are errors.
+func (r *Registry) Replace(name string, f Factory, opts ...Option) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("replacing runtime provider: name is empty")
+	}
+	if f == nil {
+		return fmt.Errorf("replacing runtime provider %q: factory is nil", name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.exact[name]; !exists {
+		return fmt.Errorf("replacing runtime provider %q: name not registered", name)
+	}
+	r.exact[name] = newEntry(f, opts)
+	return nil
+}
+
 // RegisterPrefix binds a selection-name prefix (which must end in ':',
 // e.g. "exec:") to a factory. The factory receives the full selection
 // name. Duplicate prefixes, malformed prefixes, and nil factories are

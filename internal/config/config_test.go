@@ -6399,6 +6399,55 @@ name = "a"
 	}
 }
 
+func TestParseSessionHybridRemoteProvider(t *testing.T) {
+	toml := `
+[workspace]
+name = "test"
+
+[session]
+provider = "hybrid"
+remote_match = "--hill-"
+remote_provider = "ssh:hill"
+
+[[agent]]
+name = "a"
+`
+	cfg, err := Parse([]byte(toml))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Session.RemoteMatch != "--hill-" {
+		t.Errorf("Session.RemoteMatch = %q, want %q", cfg.Session.RemoteMatch, "--hill-")
+	}
+	if cfg.Session.RemoteProvider != "ssh:hill" {
+		t.Errorf("Session.RemoteProvider = %q, want %q", cfg.Session.RemoteProvider, "ssh:hill")
+	}
+	if got := cfg.Session.EffectiveRemoteProvider(); got != "ssh:hill" {
+		t.Errorf("EffectiveRemoteProvider() = %q, want %q", got, "ssh:hill")
+	}
+}
+
+func TestSessionConfigEffectiveRemoteProviderDefault(t *testing.T) {
+	var nilCfg *SessionConfig
+	if got := nilCfg.EffectiveRemoteProvider(); got != "k8s" {
+		t.Errorf("nil.EffectiveRemoteProvider() = %q, want k8s", got)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", "k8s"},
+		{"   ", "k8s"},
+		{"k8s", "k8s"},
+		{"  ssh:hill  ", "ssh:hill"},
+	} {
+		sc := SessionConfig{RemoteProvider: tc.raw}
+		if got := sc.EffectiveRemoteProvider(); got != tc.want {
+			t.Errorf("EffectiveRemoteProvider(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestParseSessionTimeouts(t *testing.T) {
 	toml := `
 [workspace]
