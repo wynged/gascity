@@ -3108,6 +3108,19 @@
       ],
       "description": "RigPatch modifies an existing rig identified by Name."
     },
+    "SSHSessionConfig": {
+      "properties": {
+        "dolt_port": {
+          "type": "integer",
+          "maximum": 65535,
+          "minimum": 0,
+          "description": "DoltPort is the loopback TCP port on the remote box where a reverse\ntunnel (for example, `ssh -N -R 127.0.0.1:\u003cport\u003e:127.0.0.1:\u003cdolt-port\u003e`)\nforwards the city's managed Dolt server. Applies to every `ssh:`\nendpoint in the city, including hybrid's ssh remote leg. Set to 0 or\nomit when no box-side tunnel port is configured."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "SSHSessionConfig holds settings for the SSH session provider."
+    },
     "Service": {
       "properties": {
         "name": {
@@ -3220,6 +3233,10 @@
         "acp": {
           "$ref": "#/$defs/ACPSessionConfig",
           "description": "ACP holds settings for the ACP (Agent Client Protocol) session provider."
+        },
+        "ssh": {
+          "$ref": "#/$defs/SSHSessionConfig",
+          "description": "SSH holds settings for the SSH (`ssh:\u003c[user@]host[:port]\u003e`) session provider."
         },
         "setup_timeout": {
           "type": "string",

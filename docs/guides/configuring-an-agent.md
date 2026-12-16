@@ -299,6 +299,24 @@ headless), `k8s` (pods), `ssh:user@host` (a remote box over SSH), and
 — this is how sandbox / micro-VM runtime packs plug in). `GC_SESSION=ssh:user@host`
 or `GC_SESSION=exec:<runtime-pack>` selects one without editing `city.toml`.
 
+When `ssh:user@host` runs against a city's managed Dolt server, forward that
+server to a loopback port on the remote box (for example,
+`ssh -N -R 127.0.0.1:40000:127.0.0.1:<dolt-port> user@host`) and set
+`dolt_port` in `city.toml`:
+
+```toml
+# city.toml
+[session.ssh]
+dolt_port = 40000
+```
+
+A city pinned to an external, non-local Dolt endpoint
+([`gc beads city use-external`](/reference/cli#gc-beads-city-use-external))
+needs no tunnel: its host and port reach the box unchanged. When the city
+withholds a local Dolt target and `[session.ssh] dolt_port` is unset, session
+start and relaunch fail rather than letting the remote box open a separate
+local Dolt server.
+
 > An agent that never needs interactive attach can set `attach = false` to let gc
 > pick a lighter runtime (subprocess) where the city allows it.
 

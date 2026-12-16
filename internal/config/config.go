@@ -1886,6 +1886,8 @@ type SessionConfig struct {
 	K8s K8sConfig `toml:"k8s,omitempty"`
 	// ACP holds settings for the ACP (Agent Client Protocol) session provider.
 	ACP ACPSessionConfig `toml:"acp,omitempty"`
+	// SSH holds settings for the SSH (`ssh:<[user@]host[:port]>`) session provider.
+	SSH SSHSessionConfig `toml:"ssh,omitempty"`
 	// SetupTimeout is the per-command/script timeout for session setup and
 	// pre_start commands. Duration string (e.g., "10s", "30s"). Defaults to "10s".
 	SetupTimeout string `toml:"setup_timeout,omitempty" jsonschema:"default=10s"`
@@ -2165,6 +2167,36 @@ func (a *ACPSessionConfig) OutputBufferLinesOrDefault() int {
 		return 1000
 	}
 	return a.OutputBufferLines
+}
+
+// SSHSessionConfig holds settings for the SSH session provider.
+type SSHSessionConfig struct {
+	// DoltPort is the loopback TCP port on the remote box where a reverse
+	// tunnel (for example, `ssh -N -R 127.0.0.1:<port>:127.0.0.1:<dolt-port>`)
+	// forwards the city's managed Dolt server. Applies to every `ssh:`
+	// endpoint in the city, including hybrid's ssh remote leg. Set to 0 or
+	// omit when no box-side tunnel port is configured.
+	DoltPort int `toml:"dolt_port,omitempty" jsonschema:"minimum=0,maximum=65535"`
+}
+
+// ValidateSSHSessionConfig validates settings under [session.ssh].
+// A zero DoltPort means unset; any non-zero value must be a valid TCP port (1..65535).
+func ValidateSSHSessionConfig(cfg *City, source string) error {
+	if cfg == nil {
+		return nil
+	}
+	port := cfg.Session.SSH.DoltPort
+	if port == 0 {
+		return nil
+	}
+	if port < 1 || port > 65535 {
+		prefix := "[session.ssh]"
+		if source != "" {
+			prefix = source + ": [session.ssh]"
+		}
+		return fmt.Errorf("%s dolt_port must be between 1 and 65535: got %d", prefix, port)
+	}
+	return nil
 }
 
 // K8sConfig holds native K8s session provider settings; identity fields
@@ -5495,6 +5527,9 @@ func Load(fs fsys.FS, path string) (*City, error) {
 		return nil, err
 	}
 	if err := ValidateDoltConfig(cfg, path); err != nil {
+		return nil, err
+	}
+	if err := ValidateSSHSessionConfig(cfg, path); err != nil {
 		return nil, err
 	}
 	return cfg, nil

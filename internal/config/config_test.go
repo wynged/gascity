@@ -949,6 +949,69 @@ name = "worker"
 	}
 }
 
+func TestParseAndValidateSessionSSHDoltPort(t *testing.T) {
+	data := []byte(`
+[workspace]
+name = "test-city"
+
+[session]
+provider = "ssh:agent@box.example"
+
+[session.ssh]
+dolt_port = 40000
+
+[[agent]]
+name = "worker"
+`)
+	cfg, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Session.SSH.DoltPort != 40000 {
+		t.Fatalf("Session.SSH.DoltPort = %d, want 40000", cfg.Session.SSH.DoltPort)
+	}
+	if err := ValidateSSHSessionConfig(cfg, "city.toml"); err != nil {
+		t.Fatalf("ValidateSSHSessionConfig(40000): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		port    int
+		wantErr bool
+	}{
+		{name: "unset zero", port: 0, wantErr: false},
+		{name: "min port", port: 1, wantErr: false},
+		{name: "typical port", port: 40000, wantErr: false},
+		{name: "max port", port: 65535, wantErr: false},
+		{name: "negative port", port: -1, wantErr: true},
+		{name: "above max port", port: 65536, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &City{Session: SessionConfig{SSH: SSHSessionConfig{DoltPort: tc.port}}}
+			err := ValidateSSHSessionConfig(c, "city.toml")
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+					t.Fatalf("ValidateSSHSessionConfig(%d) = %v, want [session.ssh] dolt_port error", tc.port, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ValidateSSHSessionConfig(%d) = %v, want nil", tc.port, err)
+			}
+		})
+	}
+
+	// Verify both Load and LoadWithIncludes enforce ValidateSSHSessionConfig.
+	fs := fsys.NewFake()
+	fs.Files["/city/city.toml"] = []byte("[workspace]\nname = \"test\"\n\n[session.ssh]\ndolt_port = 70000\n")
+	if _, err := Load(fs, "/city/city.toml"); err == nil || !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+		t.Errorf("Load with out-of-range dolt_port = %v, want [session.ssh] dolt_port error", err)
+	}
+	if _, _, err := LoadWithIncludes(fs, "/city/city.toml"); err == nil || !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+		t.Errorf("LoadWithIncludes with out-of-range dolt_port = %v, want [session.ssh] dolt_port error", err)
+	}
+}
+
 func TestParseNoSessionSection(t *testing.T) {
 	data := []byte(`
 [workspace]

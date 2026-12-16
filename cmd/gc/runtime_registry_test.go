@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -148,6 +149,56 @@ func TestNewSessionProviderForCityByName_SSHPrefixRejectsBadEndpoint(t *testing.
 	if _, err := newSessionProviderForCityByName(nil, "ssh:", config.SessionConfig{}, "city", t.TempDir()); err == nil {
 		t.Fatal("ssh: with an empty endpoint should error")
 	}
+}
+
+func TestNewSessionProviderForCityByName_SSHPrefixWiresDoltPort(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	withheld := runtime.Config{
+		Command: "agent",
+		Env:     map[string]string{"GC_DOLT_MANAGED_LOCAL": "1"},
+	}
+
+	t.Run("unset dolt_port fails before contacting box", func(t *testing.T) {
+		sp, err := newSessionProviderForCityByName(nil, "ssh:agent@box.example", config.SessionConfig{}, "city", t.TempDir())
+		if err != nil {
+			t.Fatalf("newSessionProviderForCityByName: %v", err)
+		}
+		err = sp.Start(canceled, "s", withheld)
+		if err == nil || !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+			t.Fatalf("Start error = %v, want mention of [session.ssh] dolt_port", err)
+		}
+	})
+
+	t.Run("configured dolt_port passes Dolt projection", func(t *testing.T) {
+		sc := config.SessionConfig{SSH: config.SSHSessionConfig{DoltPort: 40000}}
+		sp, err := newSessionProviderForCityByName(nil, "ssh:agent@box.example", sc, "city", t.TempDir())
+		if err != nil {
+			t.Fatalf("newSessionProviderForCityByName: %v", err)
+		}
+		err = sp.Start(canceled, "s", withheld)
+		if err == nil {
+			t.Fatal("Start unexpectedly succeeded with a canceled context")
+		}
+		if strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+			t.Fatalf("Start failed Dolt projection despite [session.ssh] dolt_port=40000: %v", err)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Start error = %v, want context.Canceled after passing Dolt projection", err)
+		}
+	})
+
+	t.Run("out-of-range dolt_port surfaces invalid config error", func(t *testing.T) {
+		sc := config.SessionConfig{SSH: config.SSHSessionConfig{DoltPort: 65536}}
+		sp, err := newSessionProviderForCityByName(nil, "ssh:agent@box.example", sc, "city", t.TempDir())
+		if err != nil {
+			t.Fatalf("newSessionProviderForCityByName: %v", err)
+		}
+		err = sp.Start(canceled, "s", withheld)
+		if err == nil || !strings.Contains(err.Error(), "invalid [session.ssh] dolt_port") {
+			t.Fatalf("Start error = %v, want invalid [session.ssh] dolt_port", err)
+		}
+	})
 }
 
 func TestNewSessionProviderForCityByName_TmuxExactNameIsTmuxProvider(t *testing.T) {
@@ -550,6 +601,44 @@ func TestK8sPodIdentityChanged(t *testing.T) {
 		t.Error("sessionProviderRebuildNeeded = false for a run_as_user-only change under k8s, want true")
 	}
 	if got, want := providerSwapSummaryFor(oldCfg, newCfg, "k8s", "k8s", false), "pod identity changed"; !strings.Contains(got, want) {
+		t.Errorf("providerSwapSummaryFor = %q, want it to contain %q", got, want)
+	}
+}
+
+func TestSSHDoltPortChanged(t *testing.T) {
+	city := func(port int) *config.City {
+		return &config.City{Session: config.SessionConfig{SSH: config.SSHSessionConfig{DoltPort: port}}}
+	}
+	for _, tc := range []struct {
+		name           string
+		oldCfg, newCfg *config.City
+		provider       string
+		want           bool
+	}{
+		{name: "nil configs", oldCfg: nil, newCfg: nil, provider: "ssh:agent@box.example", want: false},
+		{name: "same port under ssh", oldCfg: city(40000), newCfg: city(40000), provider: "ssh:agent@box.example", want: false},
+		{name: "unset to set under ssh", oldCfg: city(0), newCfg: city(40000), provider: "ssh:agent@box.example", want: true},
+		{name: "port changed under ssh", oldCfg: city(40000), newCfg: city(40001), provider: "ssh:agent@box.example", want: true},
+		{name: "port changed under hybrid", oldCfg: city(40000), newCfg: city(40001), provider: "hybrid", want: true},
+		{name: "port changed under tmux", oldCfg: city(0), newCfg: city(40000), provider: "tmux", want: false},
+		{name: "port changed under k8s", oldCfg: city(0), newCfg: city(40000), provider: "k8s", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sshDoltPortChanged(tc.oldCfg, tc.newCfg, tc.provider); got != tc.want {
+				t.Errorf("sshDoltPortChanged = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	oldCfg := city(40000)
+	newCfg := city(40001)
+	if !sessionProviderRebuildNeeded(oldCfg, newCfg, "ssh:agent@box.example", "ssh:agent@box.example") {
+		t.Error("sessionProviderRebuildNeeded = false for a [session.ssh] dolt_port change under ssh:, want true")
+	}
+	if !sessionProviderRebuildNeeded(oldCfg, newCfg, "hybrid", "hybrid") {
+		t.Error("sessionProviderRebuildNeeded = false for a [session.ssh] dolt_port change under hybrid, want true")
+	}
+	if got, want := providerSwapSummaryFor(oldCfg, newCfg, "ssh:agent@box.example", "ssh:agent@box.example", false), "Dolt port changed"; !strings.Contains(got, want) {
 		t.Errorf("providerSwapSummaryFor = %q, want it to contain %q", got, want)
 	}
 }

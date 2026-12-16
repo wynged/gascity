@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gastownhall/gascity/internal/citylayout"
@@ -122,12 +123,16 @@ func buildRuntimeRegistry() *registry.Registry {
 	// endpoint (the anonymous form; the named, structured form with explicit
 	// key/known_hosts is a [runtimes.<name>] ssh declaration). Key + known_hosts
 	// resolve via ssh's own config (~/.ssh/config).
-	must(r.RegisterPrefix("ssh:", func(name string, _ config.SessionConfig, _, _ string) (runtime.Provider, error) {
+	must(r.RegisterPrefix("ssh:", func(name string, sc config.SessionConfig, _, _ string) (runtime.Provider, error) {
 		ep, err := sessionssh.ParseEndpoint(strings.TrimPrefix(name, "ssh:"))
 		if err != nil {
 			return nil, err
 		}
-		return sessionssh.NewSeamBacked(ep), nil
+		var opts []sessionssh.Option
+		if sc.SSH.DoltPort > 0 {
+			opts = append(opts, sessionssh.WithDoltPort(strconv.Itoa(sc.SSH.DoltPort)))
+		}
+		return sessionssh.NewSeamBacked(ep, opts...), nil
 	}))
 	// tmux registers both as an exact name and as the fallback: the exact
 	// registration makes a pack-declared runtime named "tmux" a collision
@@ -260,16 +265,28 @@ func int64PtrEqual(a, b *int64) bool {
 	return *a == *b
 }
 
+// sshDoltPortChanged reports whether a reload changes the box-side Dolt tunnel
+// port ([session.ssh] dolt_port) an ssh or hybrid provider captured at
+// construction.
+func sshDoltPortChanged(oldCfg, newCfg *config.City, name string) bool {
+	if oldCfg == nil || newCfg == nil || (!strings.HasPrefix(name, "ssh:") && name != "hybrid") {
+		return false
+	}
+	return oldCfg.Session.SSH.DoltPort != newCfg.Session.SSH.DoltPort
+}
+
 // sessionProviderRebuildNeeded reports whether a reload must rebuild the
 // session provider for reasons other than an ACP composition flip: the
-// selection name changed, the pack runtime declaration behind it changed, or
+// selection name changed, the pack runtime declaration behind it changed,
 // the k8s Secret projections or pod identity a k8s or hybrid provider
+// captured changed, or the ssh Dolt tunnel port an ssh or hybrid provider
 // captured changed.
 func sessionProviderRebuildNeeded(oldCfg, newCfg *config.City, oldName, newName string) bool {
 	return oldName != newName ||
 		packRuntimeDeclarationChanged(oldCfg, newCfg, newName) ||
 		k8sSecretProjectionChanged(oldCfg, newCfg, newName) ||
-		k8sPodIdentityChanged(oldCfg, newCfg, newName)
+		k8sPodIdentityChanged(oldCfg, newCfg, newName) ||
+		sshDoltPortChanged(oldCfg, newCfg, newName)
 }
 
 // providerSwapSummaryFor describes a session provider swap for the reload
@@ -286,6 +303,8 @@ func providerSwapSummaryFor(oldCfg, newCfg *config.City, oldName, newName string
 		return fmt.Sprintf("%s secret projection changed", displayProviderName(newName))
 	case k8sPodIdentityChanged(oldCfg, newCfg, newName):
 		return fmt.Sprintf("%s pod identity changed", displayProviderName(newName))
+	case sshDoltPortChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s Dolt port changed", displayProviderName(newName))
 	default:
 		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
 	}
