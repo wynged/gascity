@@ -292,8 +292,9 @@ var storageVerbSessionInventory = func(cfg *config.City, cityPath string) ([]str
 }
 
 // cityRunsRemoteSessions reports whether the city's session runtime runs its
-// sessions on other hosts: k8s, hybrid (whose remote leg is k8s), ssh:, or an
-// exec: or pack runtime whose handshake does not declare itself local
+// sessions on other hosts: k8s, hybrid (whose remote leg defaults to k8s and
+// may be ssh: or another configured remote_provider), ssh:, or an exec: or
+// pack runtime whose handshake does not declare itself local
 // (sessionRuntimeIsRemote).
 //
 // The city's own [session] provider decides, not the operator's shell: a
@@ -315,8 +316,9 @@ func cityRunsRemoteSessions(cfg *config.City, cityPath string) (string, bool) {
 }
 
 // sessionRuntimeIsRemote reports whether a session-runtime selection name runs
-// sessions on another host. k8s, hybrid and ssh: always do. An exec runtime,
-// `exec:<script>` or a pack's [runtimes.<name>], is remote unless its
+// sessions on another host. k8s, hybrid (whose remote leg defaults to k8s and
+// is configurable via [session] remote_provider), and ssh: always do. An exec
+// runtime, `exec:<script>` or a pack's [runtimes.<name>], is remote unless its
 // handshake declares locality=local (owner decision D4,
 // execRuntimeDeclaresLocal).
 func sessionRuntimeIsRemote(cfg *config.City, cityPath, name string) bool {

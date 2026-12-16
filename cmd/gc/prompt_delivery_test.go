@@ -110,7 +110,7 @@ func TestPromptDelivery(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := promptDelivery(tt.promp, tt.isACP, tt.rp, tt.nudge, tt.runtime, nil)
+			got, err := promptDelivery(tt.promp, tt.isACP, tt.rp, tt.nudge, tt.runtime, hybridRoutingContext{}, nil)
 			if err != nil {
 				t.Fatalf("promptDelivery() unexpected error: %v", err)
 			}
@@ -145,7 +145,7 @@ func TestPromptDeliveryPackDeclaredRuntime(t *testing.T) {
 	}
 	for _, m := range modes {
 		t.Run(m.name, func(t *testing.T) {
-			got, err := promptDelivery(prompt, false, m.rp, "wake", "acme-runtime", packRuntimes)
+			got, err := promptDelivery(prompt, false, m.rp, "wake", "acme-runtime", hybridRoutingContext{}, packRuntimes)
 			if err != nil {
 				t.Fatalf("promptDelivery() unexpected error: %v", err)
 			}
@@ -171,7 +171,7 @@ func TestPromptDeliveryPackDeclaredRuntime(t *testing.T) {
 		optedIn := map[string]config.DiscoveredRuntime{
 			"acme-runtime": {Name: "acme-runtime", PromptDelivery: "nudge-fallback"},
 		}
-		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "acme-runtime", optedIn)
+		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "acme-runtime", hybridRoutingContext{}, optedIn)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -181,7 +181,7 @@ func TestPromptDeliveryPackDeclaredRuntime(t *testing.T) {
 	})
 
 	t.Run("builtin runtime name absent from packRuntimes keeps argv delivery", func(t *testing.T) {
-		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "tmux", packRuntimes)
+		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "tmux", hybridRoutingContext{}, packRuntimes)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -192,10 +192,63 @@ func TestPromptDeliveryPackDeclaredRuntime(t *testing.T) {
 
 	t.Run("oversized prompt on non-opted-in pack runtime still hard-fails", func(t *testing.T) {
 		big := repeatToBytes("a", maxPromptSuffixRawBytes)
-		_, err := promptDelivery(big, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "acme-runtime", packRuntimes)
+		_, err := promptDelivery(big, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "acme-runtime", hybridRoutingContext{}, packRuntimes)
 		if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
 			t.Errorf("promptDelivery() error = %v, want errors.Is(err, errOversizedPromptUnsupportedRuntime)", err)
 		}
+	})
+
+	t.Run("hybrid with pack remote routes small prompt per session", func(t *testing.T) {
+		t.Run("remote-matched session nudges instead of dropping PromptSuffix", func(t *testing.T) {
+			for _, m := range modes {
+				t.Run(m.name, func(t *testing.T) {
+					got, err := promptDelivery(prompt, false, m.rp, "wake", "hybrid", hybridRoutingContext{
+						SessionName:    "city--hill-worker-1",
+						RemoteProvider: "acme-runtime",
+						RemoteMatch:    "--hill-",
+					}, packRuntimes)
+					if err != nil {
+						t.Fatalf("promptDelivery(hybrid+pack remote) unexpected error: %v", err)
+					}
+					if got.PromptSuffix != "" || got.PromptFlag != "" {
+						t.Errorf("hybrid+pack remote carried argv bytes: PromptSuffix=%q PromptFlag=%q", got.PromptSuffix, got.PromptFlag)
+					}
+					if !got.Delivered || got.OversizedFallback || got.EffectiveMode != "nudge" {
+						t.Errorf("hybrid+pack remote = %+v, want Delivered=true OversizedFallback=false EffectiveMode=nudge", promptDeliveryResultLens(got))
+					}
+					if want := prependStartupPromptToNudge(prompt, "wake"); got.Nudge != want {
+						t.Errorf("hybrid+pack remote Nudge = %q, want %q", got.Nudge, want)
+					}
+				})
+			}
+		})
+
+		t.Run("local-unmatched session keeps argv delivery on tmux", func(t *testing.T) {
+			got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--local-worker-1",
+				RemoteProvider: "acme-runtime",
+				RemoteMatch:    "--hill-",
+			}, packRuntimes)
+			if err != nil {
+				t.Fatalf("promptDelivery(hybrid+pack local) unexpected error: %v", err)
+			}
+			if got.PromptSuffix != shellquote.Quote(prompt) || got.Nudge != "wake" || !got.Delivered || got.EffectiveMode != "argv" {
+				t.Errorf("hybrid+pack local = %+v, want argv delivery on local tmux", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("empty remote_match routes every session to local tmux", func(t *testing.T) {
+			got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "arg"}, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--hill-worker-1",
+				RemoteProvider: "acme-runtime",
+			}, packRuntimes)
+			if err != nil {
+				t.Fatalf("promptDelivery(hybrid empty match) unexpected error: %v", err)
+			}
+			if got.PromptSuffix != shellquote.Quote(prompt) || got.EffectiveMode != "argv" {
+				t.Errorf("hybrid empty match = %+v, want local tmux argv delivery", promptDeliveryResultLens(got))
+			}
+		})
 	})
 }
 
@@ -235,7 +288,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 	t.Run("K8s none mode routes the prompt through nudge", func(t *testing.T) {
 		prompt := "K8s none-mode startup prompt"
-		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "none"}, "wake", "k8s", nil)
+		got, err := promptDelivery(prompt, false, &config.ResolvedProvider{PromptMode: "none"}, "wake", "k8s", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for K8s none mode: %v", err)
 		}
@@ -253,7 +306,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		if len(quoted) >= maxPromptSuffixQuotedBytes {
 			t.Fatalf("fixture invalid: quoted len %d already at/above quoted threshold %d", len(quoted), maxPromptSuffixQuotedBytes)
 		}
-		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -276,7 +329,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		if len(prompt) < maxPromptSuffixRawBytes {
 			t.Fatalf("fixture invalid: raw len %d below raw threshold %d", len(prompt), maxPromptSuffixRawBytes)
 		}
-		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -305,7 +358,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		if len(quoted) < maxPromptSuffixQuotedBytes {
 			t.Fatalf("fixture invalid: quoted len %d below quoted threshold %d", len(quoted), maxPromptSuffixQuotedBytes)
 		}
-		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -325,7 +378,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		if len(prompt) < maxPromptSuffixRawBytes {
 			t.Fatalf("fixture invalid: expected >= %d raw bytes from UTF-8 repeats, got %d", maxPromptSuffixRawBytes, len(prompt))
 		}
-		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -340,7 +393,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 	t.Run("flag mode is also guarded", func(t *testing.T) {
 		flag := &config.ResolvedProvider{PromptMode: "flag", PromptFlag: "--prompt"}
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
-		got, err := promptDelivery(prompt, false, flag, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, flag, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error: %v", err)
 		}
@@ -354,7 +407,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 	t.Run("ACP is unaffected by size", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes*2)
-		got, err := promptDelivery(prompt, true, arg, "wake", "subprocess", nil)
+		got, err := promptDelivery(prompt, true, arg, "wake", "subprocess", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for ACP: %v", err)
 		}
@@ -375,7 +428,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 	t.Run("prompt_mode none is unaffected by size", func(t *testing.T) {
 		none := &config.ResolvedProvider{PromptMode: "none"}
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes*2)
-		got, err := promptDelivery(prompt, false, none, "wake", "subprocess", nil)
+		got, err := promptDelivery(prompt, false, none, "wake", "subprocess", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for prompt_mode=none: %v", err)
 		}
@@ -390,7 +443,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 	t.Run("argv-safe runtime (t3bridge) is unaffected by size", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes*2)
 		quoted := shellquote.Quote(prompt)
-		got, err := promptDelivery(prompt, false, arg, "wake", "t3bridge", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "t3bridge", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for t3bridge: %v", err)
 		}
@@ -411,7 +464,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 	t.Run("nudge-fallback runtime (tmux) routes through nudge with no argv bytes", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
-		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "tmux", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for tmux: %v", err)
 		}
@@ -433,7 +486,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 			{name: "flag", rp: &config.ResolvedProvider{PromptMode: "flag", PromptFlag: "--prompt"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				got, err := promptDelivery(prompt, false, tc.rp, "wake", "k8s", nil)
+				got, err := promptDelivery(prompt, false, tc.rp, "wake", "k8s", hybridRoutingContext{}, nil)
 				if err != nil {
 					t.Fatalf("promptDelivery() unexpected error for K8s %s mode: %v", tc.name, err)
 				}
@@ -449,7 +502,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 	t.Run("empty runtime name (stock default) routes through nudge, not hard-fail", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
-		got, err := promptDelivery(prompt, false, arg, "wake", "", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for the stock default (empty) runtime name: %v", err)
 		}
@@ -464,7 +517,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 	t.Run("legacy t3bridge exec spelling stays argv-safe", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
 		quoted := shellquote.Quote(prompt)
-		got, err := promptDelivery(prompt, false, arg, "wake", "exec:/usr/lib/gc/gc-session-t3", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "exec:/usr/lib/gc/gc-session-t3", hybridRoutingContext{}, nil)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for the legacy t3bridge exec spelling: %v", err)
 		}
@@ -481,7 +534,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		packRuntimes := map[string]config.DiscoveredRuntime{
 			"acme-runtime": {Name: "acme-runtime", PromptDelivery: "nudge-fallback"},
 		}
-		got, err := promptDelivery(prompt, false, arg, "wake", "acme-runtime", packRuntimes)
+		got, err := promptDelivery(prompt, false, arg, "wake", "acme-runtime", hybridRoutingContext{}, packRuntimes)
 		if err != nil {
 			t.Fatalf("promptDelivery() unexpected error for a pack-declared nudge-fallback runtime: %v", err)
 		}
@@ -498,7 +551,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		packRuntimes := map[string]config.DiscoveredRuntime{
 			"acme-runtime": {Name: "acme-runtime"},
 		}
-		_, err := promptDelivery(prompt, false, arg, "wake", "acme-runtime", packRuntimes)
+		_, err := promptDelivery(prompt, false, arg, "wake", "acme-runtime", hybridRoutingContext{}, packRuntimes)
 		if err == nil {
 			t.Fatalf("promptDelivery() error = nil, want a hard-fail error for a pack runtime with no prompt_delivery declared")
 		}
@@ -507,9 +560,142 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		}
 	})
 
+	t.Run("hybrid oversized follows remote leg", func(t *testing.T) {
+		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
+
+		t.Run("session-agnostic default k8s keeps nudge-fallback", func(t *testing.T) {
+			got, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{}, nil)
+			if err != nil {
+				t.Fatalf("promptDelivery(hybrid default) unexpected error: %v", err)
+			}
+			if got.PromptSuffix != "" || got.PromptFlag != "" {
+				t.Errorf("hybrid default oversized carried argv bytes: suffix len=%d flag=%q", len(got.PromptSuffix), got.PromptFlag)
+			}
+			if !got.Delivered || !got.OversizedFallback || got.Nudge != prependStartupPromptToNudge(prompt, "wake") {
+				t.Errorf("hybrid default oversized = %+v, want delivered nudge fallback", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("session-agnostic ssh remote hard-fails", func(t *testing.T) {
+			got, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{RemoteProvider: "ssh:hill"}, nil)
+			if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
+				t.Fatalf("promptDelivery(hybrid+ssh) error = %v, want errors.Is(errOversizedPromptUnsupportedRuntime)", err)
+			}
+			if got.PromptSuffix != "" || got.PromptFlag != "" || got.Delivered {
+				t.Errorf("hybrid+ssh hard-fail must leave PromptSuffix/PromptFlag/Delivered empty, got %+v", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("session-agnostic pack remote without prompt_delivery hard-fails", func(t *testing.T) {
+			packRuntimes := map[string]config.DiscoveredRuntime{
+				"hillpack": {Name: "hillpack"},
+			}
+			_, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{RemoteProvider: "hillpack"}, packRuntimes)
+			if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
+				t.Fatalf("promptDelivery(hybrid+unopted pack) error = %v, want errors.Is(errOversizedPromptUnsupportedRuntime)", err)
+			}
+		})
+
+		t.Run("session-agnostic pack remote with nudge-fallback routes through nudge", func(t *testing.T) {
+			packRuntimes := map[string]config.DiscoveredRuntime{
+				"hillpack": {Name: "hillpack", PromptDelivery: config.PromptDeliveryNudgeFallback},
+			}
+			got, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{RemoteProvider: "hillpack"}, packRuntimes)
+			if err != nil {
+				t.Fatalf("promptDelivery(hybrid+opted-in pack) unexpected error: %v", err)
+			}
+			if got.PromptSuffix != "" || !got.Delivered || !got.OversizedFallback {
+				t.Errorf("hybrid+opted-in pack oversized = %+v, want delivered nudge fallback", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("per-session ssh remote hard-fails remote match and falls back locally", func(t *testing.T) {
+			_, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--hill-worker-1",
+				RemoteProvider: "ssh:hill",
+				RemoteMatch:    "--hill-",
+			}, nil)
+			if !errors.Is(err, errOversizedPromptUnsupportedRuntime) || !strings.Contains(err.Error(), "ssh:hill") {
+				t.Fatalf("remote-matched hybrid+ssh error = %v, want hard-fail naming ssh:hill", err)
+			}
+			got, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--local-worker-1",
+				RemoteProvider: "ssh:hill",
+				RemoteMatch:    "--hill-",
+			}, nil)
+			if err != nil {
+				t.Fatalf("local-unmatched hybrid+ssh unexpected error: %v", err)
+			}
+			if got.PromptSuffix != "" || !got.Delivered || !got.OversizedFallback {
+				t.Errorf("local-unmatched hybrid+ssh = %+v, want tmux nudge fallback", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("per-session unopted pack remote hard-fails remote match and falls back locally", func(t *testing.T) {
+			packRuntimes := map[string]config.DiscoveredRuntime{
+				"hillpack": {Name: "hillpack"},
+			}
+			_, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--hill-worker-1",
+				RemoteProvider: "hillpack",
+				RemoteMatch:    "--hill-",
+			}, packRuntimes)
+			if !errors.Is(err, errOversizedPromptUnsupportedRuntime) || !strings.Contains(err.Error(), "hillpack") {
+				t.Fatalf("remote-matched hybrid+unopted pack error = %v, want hard-fail naming hillpack", err)
+			}
+			got, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--local-worker-1",
+				RemoteProvider: "hillpack",
+				RemoteMatch:    "--hill-",
+			}, packRuntimes)
+			if err != nil {
+				t.Fatalf("local-unmatched hybrid+unopted pack unexpected error: %v", err)
+			}
+			if got.PromptSuffix != "" || !got.Delivered || !got.OversizedFallback {
+				t.Errorf("local-unmatched hybrid+unopted pack = %+v, want tmux nudge fallback", promptDeliveryResultLens(got))
+			}
+		})
+
+		t.Run("per-session t3bridge remote stays argv-safe while local falls back", func(t *testing.T) {
+			remoteGot, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--t3-worker-1",
+				RemoteProvider: "t3bridge",
+				RemoteMatch:    "--t3-",
+			}, nil)
+			if err != nil {
+				t.Fatalf("remote-matched hybrid+t3bridge unexpected error: %v", err)
+			}
+			if remoteGot.PromptSuffix != shellquote.Quote(prompt) || remoteGot.OversizedFallback {
+				t.Errorf("remote-matched hybrid+t3bridge = %+v, want argv-safe delivery", promptDeliveryResultLens(remoteGot))
+			}
+			localGot, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--local-worker-1",
+				RemoteProvider: "t3bridge",
+				RemoteMatch:    "--t3-",
+			}, nil)
+			if err != nil {
+				t.Fatalf("local-unmatched hybrid+t3bridge unexpected error: %v", err)
+			}
+			if localGot.PromptSuffix != "" || !localGot.OversizedFallback {
+				t.Errorf("local-unmatched hybrid+t3bridge = %+v, want tmux nudge fallback", promptDeliveryResultLens(localGot))
+			}
+		})
+
+		t.Run("per-session self-recursion hard-fails", func(t *testing.T) {
+			_, err := promptDelivery(prompt, false, arg, "wake", "hybrid", hybridRoutingContext{
+				SessionName:    "city--hill-worker-1",
+				RemoteProvider: "hybrid",
+				RemoteMatch:    "--hill-",
+			}, nil)
+			if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
+				t.Fatalf("remote-matched hybrid+hybrid error = %v, want hard-fail", err)
+			}
+		})
+	})
+
 	t.Run("unsupported runtime (subprocess) hard-fails before Start", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
-		got, err := promptDelivery(prompt, false, arg, "wake", "subprocess", nil)
+		got, err := promptDelivery(prompt, false, arg, "wake", "subprocess", hybridRoutingContext{}, nil)
 		if err == nil {
 			t.Fatalf("promptDelivery() error = nil, want a hard-fail error for subprocess with an oversized prompt")
 		}
@@ -523,7 +709,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 	t.Run("unknown/unclassified runtime name defaults to hard-fail, not silent argv passthrough", func(t *testing.T) {
 		prompt := repeatToBytes("a", maxPromptSuffixRawBytes)
-		_, err := promptDelivery(prompt, false, arg, "wake", "some-future-custom-runtime", nil)
+		_, err := promptDelivery(prompt, false, arg, "wake", "some-future-custom-runtime", hybridRoutingContext{}, nil)
 		if err == nil {
 			t.Fatalf("promptDelivery() error = nil, want a hard-fail error for an unclassified runtime with an oversized prompt")
 		}
@@ -536,7 +722,7 @@ func TestPromptDeliveryOversized(t *testing.T) {
 		const marker = "TESTMARKERMUSTNOTLEAK"
 		prompt := marker + repeatToBytes("a", maxPromptSuffixRawBytes)
 		quoted := shellquote.Quote(prompt)
-		_, err := promptDelivery(prompt, false, arg, "wake", "subprocess", nil)
+		_, err := promptDelivery(prompt, false, arg, "wake", "subprocess", hybridRoutingContext{}, nil)
 		if err == nil {
 			t.Fatalf("promptDelivery() error = nil, want hard-fail error")
 		}
@@ -555,48 +741,75 @@ func TestPromptDeliveryOversized(t *testing.T) {
 
 func TestPromptDeliverySupportFor(t *testing.T) {
 	tests := []struct {
-		runtime  string
-		runtimes map[string]config.DiscoveredRuntime
-		want     promptDeliverySupport
+		name         string
+		runtime      string
+		hybridRemote string
+		runtimes     map[string]config.DiscoveredRuntime
+		want         promptDeliverySupport
 	}{
-		{runtime: "tmux", want: promptDeliverySupportNudgeFallback},
-		{runtime: "t3bridge", want: promptDeliverySupportArgvSafe},
-		{runtime: "exec:/usr/lib/gc/gc-session-t3", want: promptDeliverySupportArgvSafe},
-		{runtime: "subprocess", want: promptDeliverySupportUnsupported},
-		{runtime: "", want: promptDeliverySupportNudgeFallback},
-		{runtime: " tmux", want: promptDeliverySupportNudgeFallback},
-		{runtime: "herdr", want: promptDeliverySupportNudgeFallback},
-		{runtime: "k8s", want: promptDeliverySupportNudgeFallback},
-		{runtime: "exec:./run.sh", want: promptDeliverySupportUnsupported},
-		{runtime: "ssh:host", want: promptDeliverySupportUnsupported},
-		{runtime: "hybrid", want: promptDeliverySupportNudgeFallback},
-		{runtime: "auto", want: promptDeliverySupportUnsupported},
-		{runtime: "totally-unknown-custom-runtime", want: promptDeliverySupportUnsupported},
+		{name: "tmux", runtime: "tmux", want: promptDeliverySupportNudgeFallback},
+		{name: "t3bridge", runtime: "t3bridge", want: promptDeliverySupportArgvSafe},
+		{name: "legacy t3bridge exec", runtime: "exec:/usr/lib/gc/gc-session-t3", want: promptDeliverySupportArgvSafe},
+		{name: "subprocess", runtime: "subprocess", want: promptDeliverySupportUnsupported},
+		{name: "empty default", runtime: "", want: promptDeliverySupportNudgeFallback},
+		{name: "trimmed tmux", runtime: " tmux", want: promptDeliverySupportNudgeFallback},
+		{name: "herdr", runtime: "herdr", want: promptDeliverySupportNudgeFallback},
+		{name: "k8s", runtime: "k8s", want: promptDeliverySupportNudgeFallback},
+		{name: "exec script", runtime: "exec:./run.sh", want: promptDeliverySupportUnsupported},
+		{name: "ssh", runtime: "ssh:host", want: promptDeliverySupportUnsupported},
+		{name: "hybrid default (k8s)", runtime: "hybrid", want: promptDeliverySupportNudgeFallback},
+		{name: "hybrid explicit k8s", runtime: "hybrid", hybridRemote: "k8s", want: promptDeliverySupportNudgeFallback},
+		{name: "hybrid herdr", runtime: "hybrid", hybridRemote: "herdr", want: promptDeliverySupportNudgeFallback},
+		{name: "hybrid t3bridge stays nudge-fallback", runtime: "hybrid", hybridRemote: "t3bridge", want: promptDeliverySupportNudgeFallback},
+		{name: "hybrid legacy t3bridge stays nudge-fallback", runtime: "hybrid", hybridRemote: "exec:/usr/lib/gc/gc-session-t3", want: promptDeliverySupportNudgeFallback},
+		{name: "hybrid ssh", runtime: "hybrid", hybridRemote: "ssh:hill", want: promptDeliverySupportUnsupported},
+		{name: "hybrid exec script", runtime: "hybrid", hybridRemote: "exec:./run.sh", want: promptDeliverySupportUnsupported},
+		{name: "hybrid self-recursion", runtime: "hybrid", hybridRemote: "hybrid", want: promptDeliverySupportUnsupported},
 		{
+			name:         "hybrid pack nudge-fallback",
+			runtime:      "hybrid",
+			hybridRemote: "acme-runtime",
+			runtimes:     map[string]config.DiscoveredRuntime{"acme-runtime": {Name: "acme-runtime", PromptDelivery: "nudge-fallback"}},
+			want:         promptDeliverySupportNudgeFallback,
+		},
+		{
+			name:         "hybrid pack unset",
+			runtime:      "hybrid",
+			hybridRemote: "acme-runtime",
+			runtimes:     map[string]config.DiscoveredRuntime{"acme-runtime": {Name: "acme-runtime"}},
+			want:         promptDeliverySupportUnsupported,
+		},
+		{name: "auto", runtime: "auto", want: promptDeliverySupportUnsupported},
+		{name: "unknown", runtime: "totally-unknown-custom-runtime", want: promptDeliverySupportUnsupported},
+		{
+			name:     "pack nudge-fallback",
 			runtime:  "acme-runtime",
 			runtimes: map[string]config.DiscoveredRuntime{"acme-runtime": {Name: "acme-runtime", PromptDelivery: "nudge-fallback"}},
 			want:     promptDeliverySupportNudgeFallback,
 		},
 		{
+			name:     "trimmed pack nudge-fallback",
 			runtime:  " acme-runtime",
 			runtimes: map[string]config.DiscoveredRuntime{"acme-runtime": {Name: "acme-runtime", PromptDelivery: "nudge-fallback"}},
 			want:     promptDeliverySupportNudgeFallback,
 		},
 		{
+			name:     "pack unset",
 			runtime:  "acme-runtime-unset",
 			runtimes: map[string]config.DiscoveredRuntime{"acme-runtime-unset": {Name: "acme-runtime-unset"}},
 			want:     promptDeliverySupportUnsupported,
 		},
 		{
+			name:     "pack missing",
 			runtime:  "acme-runtime-missing",
 			runtimes: map[string]config.DiscoveredRuntime{"other-runtime": {Name: "other-runtime", PromptDelivery: "nudge-fallback"}},
 			want:     promptDeliverySupportUnsupported,
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.runtime, func(t *testing.T) {
-			if got := promptDeliverySupportFor(tt.runtime, tt.runtimes); got != tt.want {
-				t.Errorf("promptDeliverySupportFor(%q) = %v, want %v", tt.runtime, got, tt.want)
+		t.Run(tt.name, func(t *testing.T) {
+			if got := promptDeliverySupportFor(tt.runtime, tt.hybridRemote, tt.runtimes); got != tt.want {
+				t.Errorf("promptDeliverySupportFor(%q, %q) = %v, want %v", tt.runtime, tt.hybridRemote, got, tt.want)
 			}
 		})
 	}

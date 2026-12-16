@@ -181,7 +181,11 @@ func reportPromptDeliveryBudget(prompt string, a *config.Agent, cfg *config.City
 	sessionTransport := config.ResolveSessionCreateTransport(a.Session, resolved)
 	isACP := sessionTransport == config.SessionTransportACP
 
-	delivery, dErr := promptDelivery(prompt, isACP, resolved, "", effProvider, cfg.Runtimes)
+	hybrid := hybridRoutingContext{
+		RemoteProvider: cfg.Session.EffectiveRemoteProvider(),
+		RemoteMatch:    hybridRemoteMatch(cfg.Session),
+	}
+	delivery, dErr := promptDelivery(prompt, isACP, resolved, "", effProvider, hybrid, cfg.Runtimes)
 
 	configuredMode := "arg"
 	switch {

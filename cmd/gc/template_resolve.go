@@ -116,6 +116,16 @@ type TemplateParams struct {
 	// EffectiveSessionProvider is the actual session provider after applying
 	// city-level defaults.
 	EffectiveSessionProvider string
+	// HybridRemoteProvider is the city's configured [session] remote_provider
+	// (empty defaults to "k8s"). Consulted by promptDelivery when
+	// EffectiveSessionProvider is "hybrid" so prompt delivery and
+	// oversized-prompt classification follow the leg handling SessionName.
+	HybridRemoteProvider string
+	// HybridRemoteMatch is the effective hybrid remote-match substring
+	// (GC_HYBRID_REMOTE_MATCH if set, else [session] remote_match), used by
+	// promptDelivery to decide whether SessionName routes to local tmux or
+	// HybridRemoteProvider.
+	HybridRemoteMatch string
 	// CityRuntimes is the city's pack-declared runtime registry
 	// (config.City.Runtimes), keyed by selection name. Consulted by
 	// promptDelivery's oversized-prompt guard so a pack-declared runtime
@@ -876,6 +886,8 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 	params.SessionOverride = cfgAgent.Session
 	params.EffectiveSessionProvider = effectiveSessionProvider(cfgAgent.Session, p.sessionProvider)
 	if p.city != nil {
+		params.HybridRemoteProvider = p.city.Session.EffectiveRemoteProvider()
+		params.HybridRemoteMatch = hybridRemoteMatch(p.city.Session)
 		params.CityRuntimes = p.city.Runtimes
 	}
 	return params, nil
@@ -1093,7 +1105,7 @@ func logOversizedPromptDelivery(log func(msg string, args ...any), msg string, s
 		slog.String("agent", src.InstanceName),
 		slog.String("configured_mode", src.configuredMode()),
 		slog.String("effective_mode", effectiveMode),
-		slog.String("runtime", src.RuntimeName),
+		slog.String("runtime", src.effectiveRuntime()),
 		slog.Int("raw_bytes", len(src.Prompt)),
 		slog.Int("argv_bytes", len(shellquote.Quote(src.Prompt))),
 		slog.Int("raw_threshold", maxPromptSuffixRawBytes),

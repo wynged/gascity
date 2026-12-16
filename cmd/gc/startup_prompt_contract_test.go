@@ -315,6 +315,120 @@ func TestStartupPromptContractRuntimeThatCannotCarryANudgeIsLeftAlone(t *testing
 	}
 }
 
+// TestStartupPromptContractHybridFollowsRemoteLegSupport pins that hybrid
+// routes resume startup-prompt support per session: remote-matched sessions
+// inherit [session] remote_provider support (k8s and opted-in pack runtimes
+// deliver; ssh: and unopted pack runtimes skip), while local-unmatched
+// sessions run on tmux and still deliver, honoring GC_HYBRID_REMOTE_MATCH.
+func TestStartupPromptContractHybridFollowsRemoteLegSupport(t *testing.T) {
+	hints := runtime.Config{Env: map[string]string{"KEEP": "me"}}
+
+	t.Run("hybrid+ssh skips remote-matched session and delivers local session", func(t *testing.T) {
+		t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		city.cfg.Session.RemoteProvider = "ssh:hill"
+		city.cfg.Session.RemoteMatch = "--hill-"
+
+		remoteInfo := city.sessionInfo(launchModes[1])
+		remoteInfo.SessionName = "city--hill-worker-1"
+		got, err := city.controllerState().ApplyStartupPrompt(remoteInfo, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(remote): %v", err)
+		}
+		if got.Nudge != "" || got.PromptSuffix != "" || got.Env[startupPromptDeliveredEnv] != "" {
+			t.Errorf("hybrid+ssh remote must be left alone, got Nudge=%q PromptSuffix=%q Env=%v", abbreviate(got.Nudge), abbreviate(got.PromptSuffix), got.Env)
+		}
+
+		localInfo := city.sessionInfo(launchModes[1])
+		localInfo.SessionName = "city--local-worker-1"
+		got, err = city.controllerState().ApplyStartupPrompt(localInfo, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(local): %v", err)
+		}
+		if !strings.Contains(got.Nudge, contractPromptBody) || got.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("hybrid+ssh local tmux session must deliver startup prompt, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+	})
+
+	t.Run("GC_HYBRID_REMOTE_MATCH overrides config remote_match", func(t *testing.T) {
+		t.Setenv("GC_HYBRID_REMOTE_MATCH", "--env-")
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		city.cfg.Session.RemoteProvider = "ssh:hill"
+		city.cfg.Session.RemoteMatch = "--hill-"
+
+		envRemote := city.sessionInfo(launchModes[1])
+		envRemote.SessionName = "city--env-worker-1"
+		got, err := city.controllerState().ApplyStartupPrompt(envRemote, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(env remote): %v", err)
+		}
+		if got.Nudge != "" || got.Env[startupPromptDeliveredEnv] != "" {
+			t.Errorf("GC_HYBRID_REMOTE_MATCH remote session must be left alone, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+
+		oldMatch := city.sessionInfo(launchModes[1])
+		oldMatch.SessionName = "city--hill-worker-1"
+		got, err = city.controllerState().ApplyStartupPrompt(oldMatch, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(overridden match): %v", err)
+		}
+		if !strings.Contains(got.Nudge, contractPromptBody) || got.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("session not matching GC_HYBRID_REMOTE_MATCH must deliver on local tmux, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+	})
+
+	t.Run("hybrid+pack follows remote opt-in for remote-matched session", func(t *testing.T) {
+		t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		city.cfg.Session.RemoteProvider = "hillpack"
+		city.cfg.Session.RemoteMatch = "--hill-"
+		city.cfg.Runtimes = map[string]config.DiscoveredRuntime{
+			"hillpack": {Name: "hillpack"},
+		}
+
+		remoteInfo := city.sessionInfo(launchModes[1])
+		remoteInfo.SessionName = "city--hill-worker-1"
+		got, err := city.controllerState().ApplyStartupPrompt(remoteInfo, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(unopted pack remote): %v", err)
+		}
+		if got.Nudge != "" || got.Env[startupPromptDeliveredEnv] != "" {
+			t.Errorf("hybrid+unopted pack remote must be left alone, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+
+		city.cfg.Runtimes["hillpack"] = config.DiscoveredRuntime{
+			Name:           "hillpack",
+			PromptDelivery: config.PromptDeliveryNudgeFallback,
+		}
+		got, err = city.controllerState().ApplyStartupPrompt(remoteInfo, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt(opted-in pack remote): %v", err)
+		}
+		if !strings.Contains(got.Nudge, contractPromptBody) || got.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("hybrid+opted-in pack remote must deliver startup prompt, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+	})
+
+	t.Run("hybrid default (k8s) delivers resume startup prompt", func(t *testing.T) {
+		t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		city.cfg.Session.RemoteMatch = "--k8s-"
+		remoteInfo := city.sessionInfo(launchModes[1])
+		remoteInfo.SessionName = "city--k8s-worker-1"
+		got, err := city.controllerState().ApplyStartupPrompt(remoteInfo, city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt: %v", err)
+		}
+		if !strings.Contains(got.Nudge, contractPromptBody) || got.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("hybrid default must deliver startup prompt, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+	})
+}
+
 // TestStartupPromptContractRendersSessionIdentityNotCallerEnvironment pins that
 // the prompt is rendered for the session being launched. A CLI or API resolver
 // runs in an operator's shell or the controller, whose GC_* variables name some

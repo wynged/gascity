@@ -24,7 +24,11 @@ import (
 // runtimeRegistryForCity — this registry itself is never mutated after
 // construction. The behavior contract for selection lives in
 // internal/runtime/REQUIREMENTS.md (RUNTIME-SEL rows).
-var runtimeRegistry = buildRuntimeRegistry()
+var runtimeRegistry *registry.Registry
+
+func init() {
+	runtimeRegistry = buildRuntimeRegistry()
+}
 
 // buildRuntimeRegistry registers the builtin runtime providers. Each
 // registration mirrors one arm of the pre-registry selection switch;
@@ -103,7 +107,7 @@ func buildRuntimeRegistry() *registry.Registry {
 		return sessionherdr.New(session, providerStateDir("herdr", cityPath), cityPath, sc.SetupTimeoutDuration(), sc.SetupMaxTimeoutDuration()), nil
 	}, hostFilesystemAndPreStart))
 	must(r.Register("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
-		return newHybridProvider(sc, cityName, cityPath)
+		return newHybridProvider(nil, sc, cityName, cityPath)
 	}))
 	must(r.RegisterPrefix("exec:", func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		script := strings.TrimPrefix(name, "exec:")
@@ -205,6 +209,13 @@ func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
 		})); err != nil {
 			return nil, fmt.Errorf("pack %q: %w", rt.PackName, err)
 		}
+	}
+	// Rebind hybrid on the city's cloned registry so [session] remote_provider
+	// can resolve pack-declared runtimes as well as builtins.
+	if err := r.Replace("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+		return newHybridProvider(r, sc, cityName, cityPath)
+	}); err != nil {
+		return nil, fmt.Errorf("binding hybrid provider to city runtime registry: %w", err)
 	}
 	return r, nil
 }
