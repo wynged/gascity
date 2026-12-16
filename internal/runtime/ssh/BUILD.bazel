@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "ssh_test",
     srcs = [
+        "box_local_test.go",
         "conformance_integration_test.go",
         "dolt_env_test.go",
         "process_alive_script_test.go",

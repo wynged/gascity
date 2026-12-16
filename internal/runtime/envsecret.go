@@ -73,6 +73,8 @@ var envArgvSafe = map[string]bool{
 	"GC_DOLT_PORT":       true,
 	"GC_HOME":            true,
 	"GC_SKILLS_DIR":      true,
+	// GC_SSH_BOX names the box an ssh session runs on (internal/runtime/ssh).
+	"GC_SSH_BOX": true,
 }
 
 // metaCapabilityEnv names the values a provider's private meta sidecar must

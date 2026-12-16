@@ -203,6 +203,9 @@ var LeakVectorVars = []string{
 	"GC_OPS_LIFECYCLE",
 	"GC_SESSION_ID",
 	"GC_SESSION_NAME",
+	// GC_SSH_BOX (internal/runtime/ssh) is set in a remote box's session env:
+	// a test started there must not run its ssh providers locally.
+	"GC_SSH_BOX",
 	"GC_TMUX_SESSION",
 }
 
