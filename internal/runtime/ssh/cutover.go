@@ -28,8 +28,8 @@ var (
 )
 
 // NewSeamBacked constructs an ssh provider for ep served through the seams.
-func NewSeamBacked(ep Endpoint) runtime.Provider {
-	return newSeamBacked(NewProvider(ep))
+func NewSeamBacked(ep Endpoint, opts ...Option) runtime.Provider {
+	return newSeamBacked(NewProvider(ep, opts...))
 }
 
 func newSeamBacked(raw *Provider) runtime.Provider {

@@ -884,6 +884,14 @@ RigPatch modifies an existing rig identified by Name.
 | `formula_vars` | map[string]string |  |  | FormulaVars adds or overrides rig-scoped formula var defaults. Additive merge: patch keys win over existing rig keys, unspecified keys are preserved. |
 | `beads_proxied_idle_timeout` | string |  |  | BeadsProxiedIdleTimeout overrides the rig's beads_proxied_idle_timeout. |
 
+## SSHSessionConfig
+
+SSHSessionConfig holds settings for the SSH session provider.
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `dolt_port` | integer |  |  | DoltPort is the loopback TCP port on the remote box where a reverse tunnel (for example, `ssh -N -R 127.0.0.1:&lt;port&gt;:127.0.0.1:&lt;dolt-port&gt;`) forwards the city's managed Dolt server. Applies to every `ssh:` endpoint in the city. Set to 0 or omit when no box-side tunnel port is configured. |
+
 ## Service
 
 Service declares a workspace-owned HTTP service mounted under /svc/{name}.
@@ -934,6 +942,7 @@ SessionConfig holds session provider settings.
 | `provider` | string |  |  | Provider selects the session backend: "fake", "fail", "subprocess", "acp", "exec:&lt;script&gt;", "k8s", or "" (default: tmux). |
 | `k8s` | K8sConfig |  |  | K8s holds Kubernetes-specific settings for the native K8s provider. Pods never inherit the controller's own HOME, PATH, USER, LOGNAME, XDG_*, GC_HOME or GC_BIN; set one for pods in [workspace.env] or [agent.env]. |
 | `acp` | ACPSessionConfig |  |  | ACP holds settings for the ACP (Agent Client Protocol) session provider. |
+| `ssh` | SSHSessionConfig |  |  | SSH holds settings for the SSH (`ssh:&lt;[user@]host[:port]&gt;`) session provider. |
 | `setup_timeout` | string |  | `10s` | SetupTimeout is the per-command/script timeout for session setup and pre_start commands. Duration string (e.g., "10s", "30s"). Defaults to "10s". |
 | `setup_max_timeout` | string |  |  | SetupMaxTimeout enables an activity-aware budget for session setup and pre_start commands. When set (e.g. "10m"), a setup command is no longer killed after setup_timeout of wall clock; instead setup_timeout bounds how long it may run without producing output (idle budget) and setup_max_timeout bounds its total runtime regardless of output (the runaway ceiling). A slow but healthy command — a large worktree checkout streaming progress — survives, while a hung one still dies after setup_timeout of silence. Duration string. Empty (the default) keeps the fixed setup_timeout deadline. |
 | `nudge_ready_timeout` | string |  | `10s` | NudgeReadyTimeout is how long to wait for the agent to be ready before sending nudge text. Duration string. Defaults to "10s". |

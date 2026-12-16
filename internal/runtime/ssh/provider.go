@@ -71,6 +71,7 @@ type Provider struct {
 	conn            *Conn
 	postStartSettle time.Duration      // settle before the post-start liveness recheck
 	verbTimeout     time.Duration      // bound on each context-free verb; 0 means defaultVerbTimeout
+	doltPort        string             // box-side Dolt tunnel port ([WithDoltPort])
 	psDegraded      atomic.Bool        // ProcessAlive's degraded episode is logged once
 	transport       atomic.Int32       // the box's last transport state (see noteTransport); each failed episode is logged once
 	pokes           runtime.PokeLedger // gc's own input, discounted from GetLastActivity
@@ -108,8 +109,14 @@ func (p *Provider) verbContext() (context.Context, context.CancelFunc) {
 }
 
 // NewProvider returns an ssh Provider for the box at ep.
-func NewProvider(ep Endpoint) *Provider {
-	return &Provider{conn: New(ep), postStartSettle: defaultPostStartSettle}
+func NewProvider(ep Endpoint, opts ...Option) *Provider {
+	p := &Provider{conn: New(ep), postStartSettle: defaultPostStartSettle}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // Exec runs argv on the box — the connection primitive (see [Conn.Exec]).
@@ -251,6 +258,13 @@ const defaultRemoteShell = "/bin/sh"
 // Start launches the session command in a new tmux session named name on the
 // box and runs the configured startup orchestration:
 //
+//   - Controller-local or withheld Dolt targets (GC_DOLT_MANAGED_LOCAL=1,
+//     loopback/blank GC_DOLT_HOST, or BEADS_DOLT_SERVER_SOCKET) are projected
+//     to 127.0.0.1:<box port> (from [WithDoltPort], configured via
+//     [session.ssh] dolt_port) with BEADS_DOLT_SERVER_HOST/PORT mirrors and
+//     BEADS_DOLT_AUTO_START=0 so bd on the box never auto-starts an empty
+//     local Dolt server; missing or invalid box port configuration aborts
+//     Start before contacting the box.
 //   - PreStart commands run on the box BEFORE session creation; a failure
 //     aborts (the agent never launches into an unprepared workdir).
 //   - new-session creates the tmux session. A name that already exists fails
@@ -279,24 +293,31 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 	if err := checkName(name); err != nil {
 		return err
 	}
+	sessionEnv, err := p.projectSessionEnv(cfg.Env)
+	if err != nil {
+		return fmt.Errorf("ssh start %q: %w", name, err)
+	}
 	if p.hasSession(ctx, name) {
 		return fmt.Errorf("%w: ssh session %q", runtime.ErrSessionExists, name)
 	}
 
+	projectedCfg := cfg
+	projectedCfg.Env = sessionEnv
+
 	args := []string{"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name}
-	if cfg.WorkDir != "" {
-		args = append(args, "-c", cfg.WorkDir)
+	if projectedCfg.WorkDir != "" {
+		args = append(args, "-c", projectedCfg.WorkDir)
 	}
-	for _, k := range sortedKeys(cfg.Env) {
-		args = append(args, "-e", k+"="+cfg.Env[k])
+	for _, k := range sortedKeys(projectedCfg.Env) {
+		args = append(args, "-e", k+"="+projectedCfg.Env[k])
 	}
-	args = append(args, resolveCommand(cfg))
+	args = append(args, resolveCommand(projectedCfg))
 
 	// Secret env values never travel in a command line — not the box's, not this
 	// ssh client's. They are staged into private files on the box and referenced
 	// by path (see [stagedEnv]). Staging runs before PreStart because the prelude
 	// PreStart carries is what names the staged file.
-	_, secretEnv := runtime.SplitEnvByArgvSafety(cfg.Env)
+	_, secretEnv := runtime.SplitEnvByArgvSafety(projectedCfg.Env)
 	staged, err := p.stageSecretEnv(ctx, secretEnv, args)
 	if err != nil {
 		return fmt.Errorf("ssh start %q: %w", name, startStepErr(ctx, "staging session env", err))
@@ -304,11 +325,11 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 	defer p.cleanupStagedEnv(ctx, name, staged)
 
 	// Setup steps run on the box with the session WorkDir as cwd and the session
-	// env (cfg.Env + GC_SESSION) exported — matching the local tmux adapter's
-	// runSetupCommand and the k8s in-pod environment.
-	prelude := setupPrelude(cfg, name, staged.envPath)
+	// env (projectedCfg.Env + GC_SESSION) exported — matching the local tmux
+	// adapter's runSetupCommand and the k8s in-pod environment.
+	prelude := setupPrelude(projectedCfg, name, staged.envPath)
 
-	if err := p.runPreStart(ctx, name, cfg, prelude); err != nil {
+	if err := p.runPreStart(ctx, name, projectedCfg, prelude); err != nil {
 		return fmt.Errorf("ssh start %q: %w", name, err)
 	}
 
@@ -327,10 +348,10 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 
 	// SessionSetup, SessionSetupScript, and SessionLive run on the box,
 	// best-effort, with the same cwd + env prelude.
-	p.runPostLaunchSetup(ctx, name, cfg, prelude)
+	p.runPostLaunchSetup(ctx, name, projectedCfg, prelude)
 
 	// Post-start liveness: detect an agent that dies immediately after startup.
-	if p.requiresPostStartLiveness(cfg) {
+	if p.requiresPostStartLiveness(projectedCfg) {
 		if p.postStartSettle > 0 {
 			select {
 			case <-ctx.Done():
@@ -468,21 +489,28 @@ func (p *Provider) Relaunch(ctx context.Context, name string, cfg runtime.Config
 	if err := checkName(name); err != nil {
 		return err
 	}
+	sessionEnv, err := p.projectSessionEnv(cfg.Env)
+	if err != nil {
+		return fmt.Errorf("ssh relaunch %q: %w", name, err)
+	}
 	if !p.hasSession(ctx, name) {
 		return fmt.Errorf("%w: ssh session %q (box must be provisioned first)", runtime.ErrSessionNotFound, name)
 	}
 
+	projectedCfg := cfg
+	projectedCfg.Env = sessionEnv
+
 	// respawn-pane takes no -e, so nothing is re-injected into the session
 	// environment; the staged file exists only so the setup prelude can export
 	// secrets without putting them on a command line.
-	_, secretEnv := runtime.SplitEnvByArgvSafety(cfg.Env)
+	_, secretEnv := runtime.SplitEnvByArgvSafety(projectedCfg.Env)
 	staged, err := p.stageSecretEnv(ctx, secretEnv, nil)
 	if err != nil {
 		return fmt.Errorf("ssh relaunch %q: %w", name, startStepErr(ctx, "staging session env", err))
 	}
 	defer p.cleanupStagedEnv(ctx, name, staged)
 
-	prelude := setupPrelude(cfg, name, staged.envPath)
+	prelude := setupPrelude(projectedCfg, name, staged.envPath)
 
 	// Respawn the agent pane, never the active one: a human who split the
 	// session or opened a window would otherwise have that pane killed and the
@@ -493,19 +521,19 @@ func (p *Provider) Relaunch(ctx context.Context, name string, cfg runtime.Config
 		return fmt.Errorf("ssh relaunch %q: %w", name, startStepErr(ctx, "agent pane", err))
 	}
 	args := []string{"respawn-pane", "-k", "-t", target}
-	if cfg.WorkDir != "" {
-		args = append(args, "-c", cfg.WorkDir)
+	if projectedCfg.WorkDir != "" {
+		args = append(args, "-c", projectedCfg.WorkDir)
 	}
-	args = append(args, resolveCommand(cfg))
+	args = append(args, resolveCommand(projectedCfg))
 	if _, code, err := p.tmux(ctx, name, args...); err != nil {
 		return fmt.Errorf("ssh relaunch %q: %w", name, startStepErr(ctx, "respawn-pane", err))
 	} else if code != 0 {
 		return fmt.Errorf("ssh relaunch %q: tmux respawn-pane exited %d", name, code)
 	}
 
-	p.runPostLaunchSetup(ctx, name, cfg, prelude)
+	p.runPostLaunchSetup(ctx, name, projectedCfg, prelude)
 
-	if p.requiresPostStartLiveness(cfg) {
+	if p.requiresPostStartLiveness(projectedCfg) {
 		if p.postStartSettle > 0 {
 			select {
 			case <-ctx.Done():

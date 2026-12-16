@@ -62,6 +62,9 @@ func TestCarriedSessionLegs(t *testing.T) {
 			uid := int64(23456)
 			c.Session.K8s.RunAsUser = &uid
 		}), want: sessionLegs{acp: acp}},
+		{name: "ssh dolt port change", old: composed, oldName: "ssh:agent@box.example", newName: "ssh:agent@box.example", newCfg: city(func(c *config.City) {
+			c.Session.SSH.DoltPort = 40000
+		}), want: sessionLegs{acp: acp}},
 		{name: "ACP config change", old: composed, oldName: "tmux", newName: "tmux", newCfg: city(func(c *config.City) { c.Session.ACP.StopGrace = "9s" }), want: sessionLegs{base: base}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
