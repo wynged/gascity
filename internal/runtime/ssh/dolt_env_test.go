@@ -42,7 +42,7 @@ func TestProjectedSSHDoltEnv_WithheldManagedLocal(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
 		}
 	}
-	for _, stripped := range []string{"GC_DOLT_MANAGED_LOCAL", "BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_PORT", "GC_SSH_DOLT_PORT"} {
+	for _, stripped := range []string{"GC_DOLT_MANAGED_LOCAL", "BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_PORT"} {
 		if v, ok := got[stripped]; ok {
 			t.Errorf("%s = %q reached remote session env; want stripped", stripped, v)
 		}
@@ -60,7 +60,6 @@ func TestProjectedSSHDoltEnv_ControllerLocalTargets(t *testing.T) {
 				"GC_DOLT_PORT":          "31364",
 				"BEADS_DOLT_PORT":       "31364",
 				"BEADS_DOLT_AUTO_START": "1",
-				"GC_SSH_DOLT_PORT":      "9999",
 			},
 		},
 		{
@@ -137,7 +136,7 @@ func TestProjectedSSHDoltEnv_ControllerLocalTargets(t *testing.T) {
 					t.Errorf("%s = %q, want %q", k, got[k], want)
 				}
 			}
-			for _, stripped := range []string{"GC_DOLT_MANAGED_LOCAL", "BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_PORT", "GC_SSH_DOLT_PORT"} {
+			for _, stripped := range []string{"GC_DOLT_MANAGED_LOCAL", "BEADS_DOLT_SERVER_SOCKET", "BEADS_DOLT_PORT"} {
 				if v, ok := got[stripped]; ok {
 					t.Errorf("%s = %q reached remote session env; want stripped", stripped, v)
 				}
@@ -164,8 +163,8 @@ func TestProjectedSSHDoltEnv_FailsWithoutValidBoxPort(t *testing.T) {
 				if err == nil {
 					t.Fatalf("expected error for %s with boxPort=%q", target.name, port)
 				}
-				if !strings.Contains(err.Error(), "GC_SSH_DOLT_PORT") {
-					t.Errorf("error = %q, want mention of GC_SSH_DOLT_PORT", err.Error())
+				if !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+					t.Errorf("error = %q, want mention of [session.ssh] dolt_port", err.Error())
 				}
 			})
 		}
@@ -208,15 +207,15 @@ func TestProjectedSSHDoltEnv_ProjectsEmptyTargetToBoxPortWhenConfigured(t *testi
 	cfgEnv["GC_AGENT"] = "worker"
 	cfgEnv["GC_DOLT_MANAGED_LOCAL"] = ""
 
-	got, err := projectSessionEnv(cfgEnv, "33399")
+	got, err := projectSessionEnv(cfgEnv, "40000")
 	if err != nil {
 		t.Fatalf("projectSessionEnv: %v", err)
 	}
 	want := map[string]string{
 		"GC_DOLT_HOST":           "127.0.0.1",
-		"GC_DOLT_PORT":           "33399",
+		"GC_DOLT_PORT":           "40000",
 		"BEADS_DOLT_SERVER_HOST": "127.0.0.1",
-		"BEADS_DOLT_SERVER_PORT": "33399",
+		"BEADS_DOLT_SERVER_PORT": "40000",
 		"BEADS_DOLT_AUTO_START":  "0",
 	}
 	for k, v := range want {
@@ -241,7 +240,7 @@ func TestProjectedSSHDoltEnv_PreservesExplicitRemoteHost(t *testing.T) {
 		port string
 	}{
 		{"dns host", "dolt.example.com", "3308"},
-		{"tailnet ip", "100.104.162.54", "3307"},
+		{"remote ip", "192.0.2.10", "3307"},
 	}
 
 	for _, tc := range tests {
@@ -298,9 +297,7 @@ func TestProjectedSSHDoltEnv_RejectsHostOnlyTarget(t *testing.T) {
 	}
 }
 
-func TestProvider_StartProjectsWithheldDoltEnvFromControllerEnv(t *testing.T) {
-	t.Setenv("GC_SSH_DOLT_PORT", "13307")
-
+func TestProvider_StartProjectsWithheldDoltEnv(t *testing.T) {
 	created := false
 	f := &fakeRunner{respond: answerStaging(func(argv []string) ([]byte, int, error) {
 		switch {
@@ -326,7 +323,9 @@ func TestProvider_StartProjectsWithheldDoltEnvFromControllerEnv(t *testing.T) {
 		PreStart:     []string{"bd status"},
 		SessionSetup: []string{"bd ready"},
 	}
-	if err := providerWith(f).Start(context.Background(), "s", cfg); err != nil {
+	p := NewProvider(Endpoint{User: "u", Host: "box"}, WithDoltPort("13307"))
+	p.conn.run = f
+	if err := p.Start(context.Background(), "s", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if !maps.Equal(cfgEnv, original) {
@@ -395,8 +394,6 @@ func TestProvider_StartProjectsWithheldDoltEnvFromControllerEnv(t *testing.T) {
 }
 
 func TestProvider_StartFailsLoudlyWithWithheldDoltAndNoBoxPort(t *testing.T) {
-	t.Setenv("GC_SSH_DOLT_PORT", "")
-
 	f := &fakeRunner{}
 	cfg := runtime.Config{
 		Command: "agent",
@@ -405,31 +402,17 @@ func TestProvider_StartFailsLoudlyWithWithheldDoltAndNoBoxPort(t *testing.T) {
 	}
 	err := providerWith(f).Start(context.Background(), "s", cfg)
 	if err == nil {
-		t.Fatal("Start succeeded without GC_SSH_DOLT_PORT on a withheld Dolt target; want loud failure")
+		t.Fatal("Start succeeded without [session.ssh] dolt_port on a withheld Dolt target; want loud failure")
 	}
-	if !strings.Contains(err.Error(), "GC_SSH_DOLT_PORT") {
-		t.Errorf("Start error = %q, want mention of GC_SSH_DOLT_PORT", err.Error())
+	if !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+		t.Errorf("Start error = %q, want mention of [session.ssh] dolt_port", err.Error())
 	}
 	if len(f.calls) != 0 {
 		t.Errorf("Start issued %d remote calls after Dolt projection failure; want 0: %v", len(f.calls), f.calls)
 	}
 }
 
-func TestProvider_WithDoltPortOptionOverridesEnv(t *testing.T) {
-	t.Setenv("GC_SSH_DOLT_PORT", "19999")
-
-	// Explicit empty port disables env fallback and fails loudly.
-	fEmpty := &fakeRunner{}
-	pEmpty := NewProvider(Endpoint{User: "u", Host: "box"}, WithDoltPort(""))
-	pEmpty.conn.run = fEmpty
-	if err := pEmpty.Start(context.Background(), "s", runtime.Config{
-		Command: "agent",
-		Env:     runtimetest.WithheldManagedDoltEnv(),
-	}); err == nil {
-		t.Fatal("expected Start to fail when WithDoltPort(\"\") overrides env")
-	}
-
-	// Explicit port overrides env and passes through NewSeamBacked.
+func TestProvider_WithDoltPortPassesThroughSeamBacked(t *testing.T) {
 	created := false
 	fExplicit := &fakeRunner{respond: answerStaging(func(argv []string) ([]byte, int, error) {
 		switch {
@@ -454,23 +437,22 @@ func TestProvider_WithDoltPortOptionOverridesEnv(t *testing.T) {
 	}
 	script := stdinFor(fExplicit, isStagingScript)
 	if !strings.Contains(script, tmuxQuote("GC_DOLT_PORT=14407")) {
-		t.Errorf("expected WithDoltPort(14407) to override GC_SSH_DOLT_PORT=19999\nscript:\n%s", script)
+		t.Errorf("expected WithDoltPort(14407) to project GC_DOLT_PORT=14407\nscript:\n%s", script)
 	}
 }
 
 func TestProvider_RelaunchProjectsWithheldDoltEnvAndFailsWithoutBoxPort(t *testing.T) {
 	t.Run("fails loudly without box port", func(t *testing.T) {
-		t.Setenv("GC_SSH_DOLT_PORT", "")
 		f := &fakeRunner{}
 		err := providerWith(f).Relaunch(context.Background(), "s", runtime.Config{
 			Command: "agent",
 			Env:     runtimetest.WithheldManagedDoltEnv(),
 		})
 		if err == nil {
-			t.Fatal("Relaunch succeeded without GC_SSH_DOLT_PORT on a withheld Dolt target")
+			t.Fatal("Relaunch succeeded without [session.ssh] dolt_port on a withheld Dolt target")
 		}
-		if !strings.Contains(err.Error(), "GC_SSH_DOLT_PORT") {
-			t.Errorf("Relaunch error = %q, want mention of GC_SSH_DOLT_PORT", err.Error())
+		if !strings.Contains(err.Error(), "[session.ssh] dolt_port") {
+			t.Errorf("Relaunch error = %q, want mention of [session.ssh] dolt_port", err.Error())
 		}
 		if len(f.calls) != 0 {
 			t.Errorf("Relaunch issued %d remote calls after Dolt projection failure; want 0", len(f.calls))
@@ -478,14 +460,15 @@ func TestProvider_RelaunchProjectsWithheldDoltEnvAndFailsWithoutBoxPort(t *testi
 	})
 
 	t.Run("projects box port into setup prelude", func(t *testing.T) {
-		t.Setenv("GC_SSH_DOLT_PORT", "13307")
 		f := &fakeRunner{respond: answerStaging(func(argv []string) ([]byte, int, error) {
 			if isTmux("list-panes")(argv) {
 				return []byte("agent @0.%0\n"), 0, nil
 			}
 			return nil, 0, nil
 		})}
-		err := providerWith(f).Relaunch(context.Background(), "s", runtime.Config{
+		p := NewProvider(Endpoint{User: "u", Host: "box"}, WithDoltPort("13307"))
+		p.conn.run = f
+		err := p.Relaunch(context.Background(), "s", runtime.Config{
 			Command:      "agent",
 			WorkDir:      "/w",
 			Env:          runtimetest.WithheldManagedDoltEnv(),

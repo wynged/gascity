@@ -71,8 +71,7 @@ type Provider struct {
 	conn            *Conn
 	postStartSettle time.Duration      // settle before the post-start liveness recheck
 	verbTimeout     time.Duration      // bound on each context-free verb; 0 means defaultVerbTimeout
-	doltPort        string             // explicit box-side Dolt tunnel port (WithDoltPort)
-	doltPortSet     bool               // true when WithDoltPort configured doltPort
+	doltPort        string             // box-side Dolt tunnel port ([WithDoltPort])
 	psDegraded      atomic.Bool        // ProcessAlive's degraded episode is logged once
 	transport       atomic.Int32       // the box's last transport state (see noteTransport); each failed episode is logged once
 	pokes           runtime.PokeLedger // gc's own input, discounted from GetLastActivity
@@ -264,10 +263,11 @@ const defaultRemoteShell = "/bin/sh"
 //     the controller host; a failure aborts startup.
 //   - Controller-local or withheld Dolt targets (GC_DOLT_MANAGED_LOCAL=1,
 //     loopback/blank GC_DOLT_HOST, or BEADS_DOLT_SERVER_SOCKET) are projected
-//     to 127.0.0.1:<box port> (from [WithDoltPort] or GC_SSH_DOLT_PORT) with
-//     BEADS_DOLT_SERVER_HOST/PORT mirrors and BEADS_DOLT_AUTO_START=0 so bd on
-//     the box never auto-starts an empty local Dolt server; missing or invalid
-//     box port configuration aborts Start before contacting the box.
+//     to 127.0.0.1:<box port> (from [WithDoltPort], configured via
+//     [session.ssh] dolt_port) with BEADS_DOLT_SERVER_HOST/PORT mirrors and
+//     BEADS_DOLT_AUTO_START=0 so bd on the box never auto-starts an empty
+//     local Dolt server; missing or invalid box port configuration aborts
+//     Start before contacting the box.
 //   - PreStart commands run on the box BEFORE session creation; a failure
 //     aborts (the agent never launches into an unprepared workdir).
 //   - new-session creates the tmux session. A name that already exists fails
