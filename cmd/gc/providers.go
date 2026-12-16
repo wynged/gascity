@@ -1393,6 +1393,22 @@ func openCityEventsProviderWithConfig(providerConfig func() config.EventsConfig,
 	return p, 0
 }
 
+// hybridRemoteMatch returns the effective substring pattern for the hybrid
+// session provider: GC_HYBRID_REMOTE_MATCH when set, else sc.RemoteMatch.
+func hybridRemoteMatch(sc config.SessionConfig) string {
+	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
+		return v
+	}
+	return sc.RemoteMatch
+}
+
+// hybridSessionRoutesRemote reports whether sessionName routes to the remote
+// backend under the hybrid provider for the given match pattern. An empty
+// pattern routes every session to local tmux, matching newHybridProvider.
+func hybridSessionRoutesRemote(sessionName, remoteMatch string) bool {
+	return remoteMatch != "" && strings.Contains(sessionName, remoteMatch)
+}
+
 // newHybridProvider constructs a composite provider that routes sessions to
 // local tmux or a remote backend (sc.RemoteProvider, default "k8s") resolved
 // through reg (the city's runtime registry, defaulting to runtimeRegistry).
@@ -1417,11 +1433,8 @@ func newHybridProvider(reg *registry.Registry, sc config.SessionConfig, cityName
 	if err != nil {
 		return nil, fmt.Errorf("hybrid: %s backend: %w", remoteName, err)
 	}
-	pattern := sc.RemoteMatch
-	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
-		pattern = v
-	}
+	pattern := hybridRemoteMatch(sc)
 	return sessionhybrid.New(local, remote, func(name string) bool {
-		return pattern != "" && strings.Contains(name, pattern)
+		return hybridSessionRoutesRemote(name, pattern)
 	}), nil
 }

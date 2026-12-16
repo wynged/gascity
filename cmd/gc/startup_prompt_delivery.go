@@ -37,7 +37,20 @@ type startupPromptSource struct {
 	HintNudge            string
 	RuntimeName          string
 	HybridRemoteProvider string
+	HybridRemoteMatch    string
 	CityRuntimes         map[string]config.DiscoveredRuntime
+}
+
+func (s startupPromptSource) hybridRouting() hybridRoutingContext {
+	return hybridRoutingContext{
+		SessionName:    s.SessionName,
+		RemoteProvider: s.HybridRemoteProvider,
+		RemoteMatch:    s.HybridRemoteMatch,
+	}
+}
+
+func (s startupPromptSource) effectiveRuntime() string {
+	return s.hybridRouting().resolve(s.RuntimeName)
 }
 
 // configuredMode names the prompt-delivery mode the source's provider is
@@ -78,7 +91,7 @@ type startupPromptPlan struct {
 // (fallback to the nudge, or a hard failure on a runtime with no fallback,
 // ga-q8wgom.1.1) is identical for every launch builder.
 func planStartupPrompt(src startupPromptSource, launch startupPromptLaunch) (startupPromptPlan, error) {
-	delivery, err := promptDelivery(src.Prompt, src.IsACP, src.ResolvedProvider, src.HintNudge, src.RuntimeName, src.HybridRemoteProvider, src.CityRuntimes)
+	delivery, err := promptDelivery(src.Prompt, src.IsACP, src.ResolvedProvider, src.HintNudge, src.RuntimeName, src.hybridRouting(), src.CityRuntimes)
 	if err != nil {
 		logOversizedPromptDelivery(slog.Default().Error,
 			"startup prompt exceeds argv-safety threshold; no fallback delivery available",
@@ -147,6 +160,7 @@ func (tp TemplateParams) startupPromptSource() startupPromptSource {
 		HintNudge:            tp.Hints.Nudge,
 		RuntimeName:          tp.EffectiveSessionProvider,
 		HybridRemoteProvider: tp.HybridRemoteProvider,
+		HybridRemoteMatch:    tp.HybridRemoteMatch,
 		CityRuntimes:         tp.CityRuntimes,
 	}
 }
