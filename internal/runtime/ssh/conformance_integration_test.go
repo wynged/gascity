@@ -385,3 +385,96 @@ func TestSSHProviderAgentPaneOnRealTmux(t *testing.T) {
 		t.Errorf("human pane received %q, want only the sentinel", got)
 	}
 }
+
+// Start creates a non-existent WorkDir (including nested parents and spaces /
+// shell metacharacters) on the box before running PreStart and launching the
+// tmux session, so setupPrelude's cd and tmux new-session -c both land in it.
+func TestSSHProviderCreatesNonExistentWorkDirBeforePreStartOnRealTmux(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	p := NewProvider(sshConformanceEndpoint(t))
+	p.postStartSettle = 0
+	ctx := context.Background()
+
+	base := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	sentinel := filepath.Join(base, "injected")
+	workDir := filepath.Join(base, "nested dir", "a'b $HOME; touch "+sentinel, "worktree")
+	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
+		t.Fatalf("workDir %q already exists before Start", workDir)
+	}
+	const name = "ssh-workdir-create"
+	cfg := runtime.Config{
+		Command:  "sleep 300",
+		WorkDir:  workDir,
+		PreStart: []string{"pwd > prestart-cwd.txt"},
+	}
+	if err := p.Start(ctx, name, cfg); err != nil {
+		t.Fatalf("Start with non-existent WorkDir: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Stop(name) })
+
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("shell metacharacter in WorkDir executed: sentinel %q exists (err=%v)", sentinel, err)
+	}
+
+	gotPreStartCWD, err := os.ReadFile(filepath.Join(workDir, "prestart-cwd.txt"))
+	if err != nil {
+		t.Fatalf("reading pre_start marker in %q: %v", workDir, err)
+	}
+	if got := strings.TrimSpace(string(gotPreStartCWD)); got != workDir {
+		t.Errorf("pre_start pwd = %q, want %q", got, workDir)
+	}
+	panePath, code, err := p.tmux(ctx, name, "display-message", "-p", "-t", "="+name+":", "#{pane_current_path}")
+	if err != nil || code != 0 {
+		t.Fatalf("display-message pane_current_path: code=%d err=%v", code, err)
+	}
+	if got := strings.TrimSpace(panePath); got != workDir {
+		t.Errorf("tmux pane_current_path = %q, want %q", got, workDir)
+	}
+}
+
+// When mkdir -p fails on the box, ensureWorkDir's stderr redirection surfaces
+// mkdir's actual diagnostic through shellRunner.run (which otherwise returns
+// only stdout on non-255 exits) and aborts before PreStart.
+func TestSSHProviderSurfacesWorkDirCreationStderrOnRealShell(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	p := NewProvider(sshConformanceEndpoint(t))
+	p.postStartSettle = 0
+
+	base := t.TempDir()
+	blocker := filepath.Join(base, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("file"), 0o644); err != nil {
+		t.Fatalf("creating blocker file: %v", err)
+	}
+	marker := filepath.Join(base, "prestart-ran")
+	workDir := filepath.Join(blocker, "child")
+	err := p.Start(context.Background(), "ssh-workdir-fail", runtime.Config{
+		Command:  "sleep 300",
+		WorkDir:  workDir,
+		PreStart: []string{"touch " + shellQuote([]string{marker})},
+	})
+	if err == nil {
+		t.Cleanup(func() { _ = p.Stop("ssh-workdir-fail") })
+		t.Fatal("Start must fail when a regular file blocks WorkDir creation")
+	}
+	const wantPrefix = "mkdir -p exited "
+	idx := strings.Index(err.Error(), wantPrefix)
+	if idx < 0 {
+		t.Fatalf("err = %q, want %q", err, wantPrefix)
+	}
+	// Verify mkdir's stderr message was surfaced after "exited <N>: ".
+	rest := err.Error()[idx+len(wantPrefix):]
+	_, detail, hasDetail := strings.Cut(rest, ": ")
+	if !hasDetail || strings.TrimSpace(detail) == "" {
+		t.Errorf("err = %q, want non-empty mkdir stderr diagnostic after exit code", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Errorf("PreStart ran despite WorkDir creation failure (marker %q exists)", marker)
+	}
+}

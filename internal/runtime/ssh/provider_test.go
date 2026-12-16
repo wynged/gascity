@@ -1492,3 +1492,207 @@ func TestProvider_DrivingVerbsDoNotMark(t *testing.T) {
 		t.Errorf("a driving verb marked the pane: %q", c)
 	}
 }
+
+func isMkdirWorkDir(argv []string) bool {
+	return len(argv) == 5 && argv[0] == "sh" && argv[1] == "-c" && argv[2] == ensureWorkDirScript && argv[3] == "sh"
+}
+
+// Start creates a configured WorkDir on the box before PreStart (and before
+// new-session when PreStart is empty), matching the controller host's workdir
+// creation. An empty WorkDir makes no mkdir call, and Relaunch leaves the box's
+// directories alone (PreStart is provision-half there).
+func TestProvider_StartCreatesWorkDirBeforePreStart(t *testing.T) {
+	t.Run("precedes first pre_start and new-session", func(t *testing.T) {
+		created := false
+		f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
+			switch {
+			case isTmux("has-session")(argv):
+				if created {
+					return nil, 0, nil
+				}
+				return nil, 1, nil
+			case isTmux("new-session")(argv):
+				created = true
+			}
+			return nil, 0, nil
+		}}
+		cfg := runtime.Config{
+			Command:  "agent",
+			WorkDir:  "/box/worktrees/worker-1",
+			PreStart: []string{"prep-one", "prep-two"},
+		}
+		if err := providerWith(f).Start(context.Background(), "s", cfg); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		mkdirIdx := slices.IndexFunc(f.calls, func(c []string) bool {
+			return slices.Equal(c, []string{"sh", "-c", ensureWorkDirScript, "sh", cfg.WorkDir})
+		})
+		preIdx := slices.IndexFunc(f.calls, func(c []string) bool {
+			return len(c) >= 3 && c[0] == "sh" && c[1] == "-c" && strings.HasSuffix(c[2], "prep-one")
+		})
+		newSessIdx := slices.IndexFunc(f.calls, isTmux("new-session"))
+		if mkdirIdx < 0 {
+			t.Fatalf("Start did not issue mkdir -p -- %q; calls = %q", cfg.WorkDir, f.calls)
+		}
+		if preIdx < 0 || mkdirIdx >= preIdx {
+			t.Errorf("mkdir index %d must precede first pre_start index %d; calls = %q", mkdirIdx, preIdx, f.calls)
+		}
+		if newSessIdx < 0 || preIdx >= newSessIdx {
+			t.Errorf("pre_start index %d must precede new-session index %d; calls = %q", preIdx, newSessIdx, f.calls)
+		}
+	})
+
+	t.Run("runs before new-session even without pre_start", func(t *testing.T) {
+		f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
+			if isTmux("has-session")(argv) {
+				return nil, 1, nil
+			}
+			return nil, 0, nil
+		}}
+		cfg := runtime.Config{Command: "agent", WorkDir: "/box/worktrees/worker-2"}
+		if err := providerWith(f).Start(context.Background(), "s", cfg); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		mkdirIdx := slices.IndexFunc(f.calls, func(c []string) bool {
+			return slices.Equal(c, []string{"sh", "-c", ensureWorkDirScript, "sh", cfg.WorkDir})
+		})
+		newSessIdx := slices.IndexFunc(f.calls, isTmux("new-session"))
+		if mkdirIdx < 0 || newSessIdx < 0 || mkdirIdx >= newSessIdx {
+			t.Fatalf("mkdir index %d must precede new-session index %d; calls = %q", mkdirIdx, newSessIdx, f.calls)
+		}
+	})
+
+	t.Run("empty WorkDir skips mkdir", func(t *testing.T) {
+		f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
+			if isTmux("has-session")(argv) {
+				return nil, 1, nil
+			}
+			return nil, 0, nil
+		}}
+		if err := providerWith(f).Start(context.Background(), "s", runtime.Config{Command: "agent"}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if c := firstCall(f, isMkdirWorkDir); c != nil {
+			t.Errorf("empty WorkDir must not issue mkdir; got %q", c)
+		}
+	})
+
+	t.Run("Relaunch does not mkdir WorkDir", func(t *testing.T) {
+		f := &fakeRunner{}
+		cfg := runtime.Config{Command: "agent", WorkDir: "/box/worktrees/worker-1"}
+		if err := providerWith(f).Relaunch(context.Background(), "s", cfg); err != nil {
+			t.Fatalf("Relaunch: %v", err)
+		}
+		if c := firstCall(f, isMkdirWorkDir); c != nil {
+			t.Errorf("Relaunch must not issue mkdir (provision-half); got %q", c)
+		}
+	})
+}
+
+// A WorkDir containing spaces, quotes, and shell metacharacters reaches mkdir
+// as one literal argument after "--" and is single-quoted by sshArgs for the
+// remote shell so metacharacters cannot split or execute.
+func TestProvider_StartQuotesWorkDirWithSpacesAndMetacharacters(t *testing.T) {
+	workDir := "/box/dir with space/a'b\"c$HOME; touch /tmp/injected; $(id) `uname`"
+
+	created := false
+	f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
+		switch {
+		case isTmux("has-session")(argv):
+			if created {
+				return nil, 0, nil
+			}
+			return nil, 1, nil
+		case isTmux("new-session")(argv):
+			created = true
+		}
+		return nil, 0, nil
+	}}
+	cfg := runtime.Config{Command: "agent", WorkDir: workDir, PreStart: []string{"prep"}}
+	if err := providerWith(f).Start(context.Background(), "s", cfg); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	mkdirIdx := slices.IndexFunc(f.calls, isMkdirWorkDir)
+	preIdx := slices.IndexFunc(f.calls, func(c []string) bool {
+		return len(c) >= 3 && c[0] == "sh" && c[1] == "-c" && strings.HasSuffix(c[2], "prep")
+	})
+	if mkdirIdx < 0 || preIdx < 0 || mkdirIdx >= preIdx {
+		t.Fatalf("mkdir index %d must precede pre_start index %d; calls = %q", mkdirIdx, preIdx, f.calls)
+	}
+	wantArgv := []string{"sh", "-c", ensureWorkDirScript, "sh", workDir}
+	if !slices.Equal(f.calls[mkdirIdx], wantArgv) {
+		t.Fatalf("mkdir argv =\n  %#v\nwant\n  %#v", f.calls[mkdirIdx], wantArgv)
+	}
+
+	// Verify the remote command string sshArgs hands to the remote shell quotes
+	// every argument with single quotes (escaping embedded single quotes).
+	args := sshArgs(Endpoint{User: "u", Host: "box"}, sshConfigured{connectTimeout: true, serverAlive: true}, f.calls[mkdirIdx])
+	remoteCmd := args[len(args)-1]
+	wantQuoted := `'sh' '-c' 'mkdir -p -- "$1" 2>&1' 'sh' '/box/dir with space/a'\''b"c$HOME; touch /tmp/injected; $(id) ` + "`uname`'"
+	if remoteCmd != wantQuoted {
+		t.Errorf("sshArgs remote command =\n  %s\nwant\n  %s", remoteCmd, wantQuoted)
+	}
+}
+
+// Start aborts before PreStart and new-session when mkdir -p fails on the box,
+// cleaning up any staged secret env directory and preserving transport error classes.
+func TestProvider_StartAbortsWhenWorkDirCreationFails(t *testing.T) {
+	t.Run("non-zero exit aborts and cleans staged env", func(t *testing.T) {
+		f := &fakeRunner{respond: answerStaging(func(argv []string) ([]byte, int, error) {
+			switch {
+			case isTmux("has-session")(argv):
+				return nil, 1, nil
+			case isMkdirWorkDir(argv):
+				return []byte("mkdir: read-only file system"), 1, nil
+			}
+			return nil, 0, nil
+		})}
+		cfg := runtime.Config{
+			Command:  "agent",
+			WorkDir:  "/ro/work",
+			Env:      map[string]string{"ANTHROPIC_AUTH_TOKEN": "sk-test-not-a-real-credential"},
+			PreStart: []string{"prep"},
+		}
+		err := providerWith(f).Start(context.Background(), "s", cfg)
+		if err == nil {
+			t.Fatal("Start must abort when mkdir -p fails")
+		}
+		for _, want := range []string{"/ro/work", "exited 1", "mkdir: read-only file system"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %q, want %q", err, want)
+			}
+		}
+		if firstCall(f, func(c []string) bool { return len(c) >= 3 && c[0] == "sh" && c[1] == "-c" && !isMkdirWorkDir(c) }) != nil {
+			t.Error("PreStart must not run after mkdir failure")
+		}
+		if firstCall(f, isTmux("new-session")) != nil || firstCall(f, isTmux("start-server")) != nil {
+			t.Error("session must not launch after mkdir failure")
+		}
+		if firstCall(f, func(c []string) bool { return slices.Equal(c, []string{"rm", "-rf", stagedDir}) }) == nil {
+			t.Error("staged secret env directory was not cleaned up after mkdir failure")
+		}
+	})
+
+	t.Run("transport failure preserves error class", func(t *testing.T) {
+		f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
+			switch {
+			case isTmux("has-session")(argv):
+				return nil, 1, nil
+			case isMkdirWorkDir(argv):
+				return nil, -1, errors.New("ssh u@box: connection failed (ssh exit 255)")
+			}
+			return nil, 0, nil
+		}}
+		err := providerWith(f).Start(context.Background(), "s", runtime.Config{
+			Command:  "agent",
+			WorkDir:  "/box/work",
+			PreStart: []string{"prep"},
+		})
+		if !errors.Is(err, runtime.ErrRuntimeUnavailable) {
+			t.Fatalf("Start err = %v, want wrapped runtime.ErrRuntimeUnavailable", err)
+		}
+		if firstCall(f, func(c []string) bool { return len(c) >= 3 && c[0] == "sh" && c[1] == "-c" && !isMkdirWorkDir(c) }) != nil {
+			t.Error("PreStart must not run after mkdir transport failure")
+		}
+	})
+}

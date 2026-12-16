@@ -161,6 +161,7 @@ func TestProvider_StartDeadlineIsNotUnavailable(t *testing.T) {
 	}
 	cfg := runtime.Config{
 		Command:  "agent",
+		WorkDir:  "/w",
 		PreStart: []string{"prepare-workdir"},
 		Env:      map[string]string{"GC_INSTANCE_TOKEN": "tok-not-a-real-credential"},
 	}
@@ -169,6 +170,7 @@ func TestProvider_StartDeadlineIsNotUnavailable(t *testing.T) {
 		hangs      func([]string) bool
 	}{
 		{"start", "staging", isStagingScript},
+		{"start", "workdir", isMkdirWorkDir},
 		{"start", "pre_start", isPreStart},
 		{"start", "new-session", isTmux("start-server")},
 		{"relaunch", "staging", isStagingScript},
