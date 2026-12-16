@@ -1407,6 +1407,9 @@ func newHybridProvider(reg *registry.Registry, sc config.SessionConfig, cityName
 	if remoteName == "hybrid" {
 		return nil, fmt.Errorf("hybrid: remote_provider cannot be %q", remoteName)
 	}
+	if remoteName == "tmux" {
+		return nil, fmt.Errorf("hybrid: remote_provider cannot be %q (tmux is already the local backend)", remoteName)
+	}
 	if !reg.Resolves(remoteName) {
 		return nil, fmt.Errorf("hybrid: unknown remote_provider %q", remoteName)
 	}

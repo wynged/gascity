@@ -764,3 +764,33 @@ func TestPromptDeliveryBudgetCheck_RendersResolvedWorkDir(t *testing.T) {
 		t.Errorf("workdir %q exists after the check (stat err=%v); doctor must not create it", wantWorkDir, err)
 	}
 }
+
+func TestPromptDeliveryBudgetCheck_HybridFollowsRemoteProvider(t *testing.T) {
+	clearPromptDeliveryBudgetEnv(t)
+	cityPath := t.TempDir()
+	tmpl := writePromptFile(t, cityPath, "prompts/worker.md", strings.Repeat("a", maxPromptSuffixRawBytes))
+
+	t.Run("hybrid+ssh hard-fails as error", func(t *testing.T) {
+		cfg := &config.City{
+			Workspace: config.Workspace{Name: "demo"},
+			Session:   config.SessionConfig{Provider: "hybrid", RemoteProvider: "ssh:hill"},
+			Agents:    []config.Agent{promptFixtureAgent("worker", tmpl, "", "arg")},
+		}
+		res := runPromptDeliveryBudgetCheck(t, cfg, cityPath)
+		if res.Status != doctor.StatusError {
+			t.Fatalf("hybrid+ssh oversized: status = %v, want StatusError; message=%q details=%v", res.Status, res.Message, res.Details)
+		}
+	})
+
+	t.Run("hybrid default (k8s) warns as nudge-fallback", func(t *testing.T) {
+		cfg := &config.City{
+			Workspace: config.Workspace{Name: "demo"},
+			Session:   config.SessionConfig{Provider: "hybrid"},
+			Agents:    []config.Agent{promptFixtureAgent("worker", tmpl, "", "arg")},
+		}
+		res := runPromptDeliveryBudgetCheck(t, cfg, cityPath)
+		if res.Status != doctor.StatusWarning {
+			t.Fatalf("hybrid default oversized: status = %v, want StatusWarning; message=%q details=%v", res.Status, res.Message, res.Details)
+		}
+	})
+}

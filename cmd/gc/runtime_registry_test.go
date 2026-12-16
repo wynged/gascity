@@ -665,6 +665,7 @@ func TestNewSessionProviderForCityByName_HybridRejectsInvalidRemoteProvider(t *t
 		wantErr        string
 	}{
 		{"self-recursion", "hybrid", `remote_provider cannot be "hybrid"`},
+		{"local tmux backend", "tmux", `remote_provider cannot be "tmux" (tmux is already the local backend)`},
 		{"unknown", "definitely-not-a-runtime", `unknown remote_provider "definitely-not-a-runtime"`},
 		{"bad ssh endpoint", "ssh:", `hybrid: ssh: backend:`},
 	} {

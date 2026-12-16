@@ -116,6 +116,11 @@ type TemplateParams struct {
 	// EffectiveSessionProvider is the actual session provider after applying
 	// city-level defaults.
 	EffectiveSessionProvider string
+	// HybridRemoteProvider is the city's configured [session] remote_provider
+	// (empty defaults to "k8s"). Consulted by promptDelivery when
+	// EffectiveSessionProvider is "hybrid" so oversized-prompt classification
+	// follows the remote leg.
+	HybridRemoteProvider string
 	// CityRuntimes is the city's pack-declared runtime registry
 	// (config.City.Runtimes), keyed by selection name. Consulted by
 	// promptDelivery's oversized-prompt guard so a pack-declared runtime
@@ -876,6 +881,7 @@ func resolveTemplate(p *agentBuildParams, cfgAgent *config.Agent, qualifiedName 
 	params.SessionOverride = cfgAgent.Session
 	params.EffectiveSessionProvider = effectiveSessionProvider(cfgAgent.Session, p.sessionProvider)
 	if p.city != nil {
+		params.HybridRemoteProvider = p.city.Session.EffectiveRemoteProvider()
 		params.CityRuntimes = p.city.Runtimes
 	}
 	return params, nil

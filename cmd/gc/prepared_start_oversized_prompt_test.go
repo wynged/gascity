@@ -98,6 +98,63 @@ func TestPreparedStartOversizedPromptFallsBackOnNudgeCapableRuntime(t *testing.T
 	}
 }
 
+func TestPreparedStartOversizedPromptHybridFollowsRemoteProvider(t *testing.T) {
+	oversizedPrompt := repeatToBytes("a", maxPromptSuffixRawBytes)
+
+	t.Run("hybrid with ssh remote hard-fails", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "worker", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "worker",
+				Command:                  "claude",
+				Prompt:                   oversizedPrompt,
+				EffectiveSessionProvider: "hybrid",
+				HybridRemoteProvider:     "ssh:hill",
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if !errors.Is(err, errOversizedPromptUnsupportedRuntime) {
+			t.Fatalf("buildPreparedStart(hybrid+ssh) error = %v, want errors.Is(errOversizedPromptUnsupportedRuntime)", err)
+		}
+		if prepared != nil {
+			t.Errorf("buildPreparedStart(hybrid+ssh) returned non-nil prepared start on hard-fail")
+		}
+	})
+
+	t.Run("hybrid with default k8s remote falls back to nudge", func(t *testing.T) {
+		store := beads.NewMemStore()
+		meta := map[string]string{"session_name": "worker", "template": "worker", "state": "asleep"}
+		session, err := store.Create(beads.Bead{Title: "worker", Type: sessionBeadType, Labels: []string{sessionBeadLabel}, Metadata: meta})
+		if err != nil {
+			t.Fatalf("Create(session): %v", err)
+		}
+		candidate := startCandidate{
+			info: sessiontest.SeedBead(t, session),
+			tp: TemplateParams{
+				TemplateName:             "worker",
+				SessionName:              "worker",
+				Command:                  "claude",
+				Prompt:                   oversizedPrompt,
+				EffectiveSessionProvider: "hybrid",
+			},
+		}
+		prepared, _, err := buildPreparedStart(candidate, &config.City{}, store)
+		if err != nil {
+			t.Fatalf("buildPreparedStart(hybrid default) unexpected error: %v", err)
+		}
+		if len(prepared.cfg.PromptSuffix) > 0 || !strings.Contains(prepared.cfg.Nudge, oversizedPrompt) || !prepared.promptDelivered {
+			t.Errorf("buildPreparedStart(hybrid default) did not fall back to nudge cleanly: suffixLen=%d delivered=%v", len(prepared.cfg.PromptSuffix), prepared.promptDelivered)
+		}
+	})
+}
+
 // TestPreparedStartOversizedPromptByteExactWithEmbeddedQuotesAndNewlines
 // covers the realistic Claude/Codex-family regression called for by
 // ga-q8wgom.1.1: a 100-150KB prompt containing embedded single quotes, double

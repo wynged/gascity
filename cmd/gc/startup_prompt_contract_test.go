@@ -315,6 +315,39 @@ func TestStartupPromptContractRuntimeThatCannotCarryANudgeIsLeftAlone(t *testing
 	}
 }
 
+// TestStartupPromptContractHybridFollowsRemoteLegSupport pins that hybrid
+// inherits its prompt-delivery support from [session] remote_provider: default
+// hybrid (k8s) applies resume startup prompts, while hybrid+ssh leaves them
+// alone (matching provider = "ssh:...").
+func TestStartupPromptContractHybridFollowsRemoteLegSupport(t *testing.T) {
+	hints := runtime.Config{Env: map[string]string{"KEEP": "me"}}
+
+	t.Run("hybrid+ssh skips resume startup prompt", func(t *testing.T) {
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		city.cfg.Session.RemoteProvider = "ssh:hill"
+		got, err := city.controllerState().ApplyStartupPrompt(city.sessionInfo(launchModes[1]), city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt: %v", err)
+		}
+		if got.Nudge != "" || got.PromptSuffix != "" || got.Env[startupPromptDeliveredEnv] != "" {
+			t.Errorf("hybrid+ssh must be left alone, got Nudge=%q PromptSuffix=%q Env=%v", abbreviate(got.Nudge), abbreviate(got.PromptSuffix), got.Env)
+		}
+	})
+
+	t.Run("hybrid default (k8s) delivers resume startup prompt", func(t *testing.T) {
+		city := newContractCity(t, contractPromptBody)
+		city.cfg.Session.Provider = "hybrid"
+		got, err := city.controllerState().ApplyStartupPrompt(city.sessionInfo(launchModes[1]), city.resolved, "", hints)
+		if err != nil {
+			t.Fatalf("ApplyStartupPrompt: %v", err)
+		}
+		if !strings.Contains(got.Nudge, contractPromptBody) || got.Env[startupPromptDeliveredEnv] != "1" {
+			t.Errorf("hybrid default must deliver startup prompt, got Nudge=%q Env=%v", abbreviate(got.Nudge), got.Env)
+		}
+	})
+}
+
 // TestStartupPromptContractRendersSessionIdentityNotCallerEnvironment pins that
 // the prompt is rendered for the session being launched. A CLI or API resolver
 // runs in an operator's shell or the controller, whose GC_* variables name some

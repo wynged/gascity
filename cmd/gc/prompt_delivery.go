@@ -99,7 +99,14 @@ const (
 // by name — see config.DiscoveredRuntime.PromptDelivery), return a
 // non-default value; every other name — including future/custom runtimes —
 // hard-fails via the zero value.
-func promptDeliverySupportFor(runtimeName string, packRuntimes map[string]config.DiscoveredRuntime) promptDeliverySupport {
+//
+// For "hybrid", local sessions run on tmux (nudge-fallback) and remote-matched
+// sessions run on hybridRemoteProvider (defaulting to "k8s" via
+// SessionConfig.EffectiveRemoteProvider). Hybrid classifies as nudge-fallback
+// only when its remote leg classifies as nudge-fallback or argv-safe;
+// otherwise it returns unsupported so oversized prompts fail loud rather than
+// falling through to a remote Nudge path that may drop them.
+func promptDeliverySupportFor(runtimeName, hybridRemoteProvider string, packRuntimes map[string]config.DiscoveredRuntime) promptDeliverySupport {
 	name := strings.TrimSpace(runtimeName)
 	// The legacy exec spelling constructs the same native t3bridge provider
 	// (runtime_registry.go RegisterPrefix("exec:")), so it is argv-safe too.
@@ -119,10 +126,23 @@ func promptDeliverySupportFor(runtimeName string, packRuntimes map[string]config
 	// k8s places arg/flag prompts on the agent argv (k8s/pod.go agentCommandB64) and falls back to cfg.Nudge post-start for none mode and oversized prompts.
 	case "k8s":
 		return promptDeliverySupportNudgeFallback
-	// hybrid routes per session name to tmux or k8s and delegates Nudge to
-	// whichever it routed to (hybrid/hybrid.go:97); both legs are nudge-capable.
+	// hybrid routes per session name to local tmux (nudge-fallback) or its
+	// configured remote backend (default k8s). Both legs must support
+	// oversized prompt delivery: local tmux is argv-limited, so even an
+	// argv-safe remote leg classifies hybrid as nudge-fallback rather than
+	// argv-safe, and any unsupported remote leg (e.g. ssh:, exec:, or an
+	// unopted pack runtime) classifies hybrid as unsupported.
 	case "hybrid":
-		return promptDeliverySupportNudgeFallback
+		remote := (&config.SessionConfig{RemoteProvider: hybridRemoteProvider}).EffectiveRemoteProvider()
+		if remote == "hybrid" {
+			return promptDeliverySupportUnsupported
+		}
+		switch promptDeliverySupportFor(remote, "", packRuntimes) {
+		case promptDeliverySupportNudgeFallback, promptDeliverySupportArgvSafe:
+			return promptDeliverySupportNudgeFallback
+		default:
+			return promptDeliverySupportUnsupported
+		}
 	case "t3bridge":
 		return promptDeliverySupportArgvSafe
 	default:
@@ -165,13 +185,17 @@ var errOversizedPromptUnsupportedRuntime = errors.New("startup prompt exceeds ar
 // templates; this function only routes an already-rendered prompt and reports
 // delivered/not-delivered.
 //
+// hybridRemoteProvider is the city's configured [session] remote_provider
+// (empty defaults to "k8s") used to classify "hybrid" in
+// promptDeliverySupportFor.
+//
 // packRuntimes is the city's pack-declared runtime registry
 // (config.City.Runtimes), consulted for the oversized-prompt guard's
 // promptDeliverySupportFor classification and for the pack-declared nudge
 // routing above; nil is fine when runtimeName is a builtin runtime.
 // promptDelivery remains pure/I-O-free: no provider construction, handshake,
 // or subprocess spawn happens here.
-func promptDelivery(prompt string, isACP bool, rp *config.ResolvedProvider, nudge string, runtimeName string, packRuntimes map[string]config.DiscoveredRuntime) (promptDeliveryResult, error) {
+func promptDelivery(prompt string, isACP bool, rp *config.ResolvedProvider, nudge string, runtimeName, hybridRemoteProvider string, packRuntimes map[string]config.DiscoveredRuntime) (promptDeliveryResult, error) {
 	res := promptDeliveryResult{Nudge: nudge}
 	if rp != nil {
 		res.ConfiguredMode = rp.PromptMode
@@ -196,7 +220,7 @@ func promptDelivery(prompt string, isACP bool, rp *config.ResolvedProvider, nudg
 	res.RawBytes = len(prompt)
 	res.ArgvBytes = len(suffix)
 	if len(prompt) >= maxPromptSuffixRawBytes || len(suffix) >= maxPromptSuffixQuotedBytes {
-		switch promptDeliverySupportFor(runtimeName, packRuntimes) {
+		switch promptDeliverySupportFor(runtimeName, hybridRemoteProvider, packRuntimes) {
 		case promptDeliverySupportArgvSafe:
 			// Falls through to normal argv delivery below: this runtime
 			// never carries the prompt through a size-limited argv, so the
