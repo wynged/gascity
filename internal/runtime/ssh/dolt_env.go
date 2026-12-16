@@ -1,0 +1,149 @@
+package ssh
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// envSSHDoltPort names the controller-side environment variable holding the
+// fixed loopback TCP port on the remote box that a tunnel (e.g. ssh -R)
+// forwards to the controller's managed-local Dolt server.
+const envSSHDoltPort = "GC_SSH_DOLT_PORT"
+
+// sshBoxDoltHost is the box-side host that a reverse tunnel listens on.
+const sshBoxDoltHost = "127.0.0.1"
+
+// Option configures a [Provider].
+type Option func(*Provider)
+
+// WithDoltPort sets the box-side loopback TCP port that a tunnel forwards to
+// the controller's managed-local Dolt server. When this option is not supplied,
+// the provider falls back to the controller's GC_SSH_DOLT_PORT environment
+// variable.
+func WithDoltPort(port string) Option {
+	return func(p *Provider) {
+		p.doltPort = port
+		p.doltPortSet = true
+	}
+}
+
+// boxDoltPort returns the configured box-side Dolt tunnel port, trimmed.
+func (p *Provider) boxDoltPort() string {
+	if p.doltPortSet {
+		return strings.TrimSpace(p.doltPort)
+	}
+	return strings.TrimSpace(os.Getenv(envSSHDoltPort))
+}
+
+// projectSessionEnv adapts cfgEnv for execution on the remote box without
+// mutating cfgEnv.
+func (p *Provider) projectSessionEnv(cfgEnv map[string]string) (map[string]string, error) {
+	return projectSessionEnv(cfgEnv, p.boxDoltPort())
+}
+
+// doltEnvReplacedKeys lists the controller-side Dolt target keys that the ssh
+// adapter either rewrites into a box-visible target or strips so stale
+// controller-local values (the managed-local marker, a controller socket path,
+// legacy port aliases, or controller-side config knobs) never reach the remote
+// box. Auth credentials (GC_DOLT_USER, GC_DOLT_PASSWORD, BEADS_DOLT_*) and
+// shared-server pins (BEADS_DOLT_SHARED_SERVER, BD_DOLT_SHARED_SERVER) pass
+// through unchanged.
+var doltEnvReplacedKeys = map[string]bool{
+	"GC_DOLT_HOST":             true,
+	"GC_DOLT_PORT":             true,
+	"GC_DOLT_MANAGED_LOCAL":    true,
+	"BEADS_DOLT_SERVER_HOST":   true,
+	"BEADS_DOLT_SERVER_PORT":   true,
+	"BEADS_DOLT_SERVER_SOCKET": true,
+	"BEADS_DOLT_PORT":          true,
+	envSSHDoltPort:             true,
+}
+
+// controllerLocalDoltHost reports whether host addresses the controller's own
+// machine (empty, localhost, any loopback IP, or an unspecified address,
+// including bracketed IPv6 literals) — matching contract.DoltHostIsLocal.
+func controllerLocalDoltHost(host string) bool {
+	host = strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if host == "" || host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.IsLoopback() || addr.IsUnspecified()
+}
+
+// projectedSSHDoltEnv adapts the controller's Dolt env projection to a
+// box-visible Dolt target, mirroring internal/runtime/k8s projectedPodDoltEnv.
+//
+// A managed-local city withholds GC_DOLT_HOST/PORT from the session env
+// (marking it with GC_DOLT_MANAGED_LOCAL=1) so host-local bd follows the
+// scope's .beads/dolt-server.port mirror across managed Dolt restarts
+// (gastownhall/gascity#1656). On a remote ssh box there is no live mirror, so
+// bd would either fail or auto-start its own empty Dolt server (silent split
+// brain). Any controller-local or withheld target (including a controller-local
+// unix socket) is therefore rewritten to 127.0.0.1:<boxPort>, with
+// BEADS_DOLT_SERVER_HOST/PORT mirrors and BEADS_DOLT_AUTO_START=0. Without a
+// valid boxPort configured, projection fails loudly rather than letting bd
+// auto-start a local Dolt server on the box.
+//
+// Explicit non-local GC_DOLT_HOST values pass through unchanged (still setting
+// BEADS_DOLT_SERVER_HOST/PORT mirrors and BEADS_DOLT_AUTO_START=0) and do not
+// require boxPort. An empty host, port, and socket without
+// GC_DOLT_MANAGED_LOCAL=1 means no Dolt target and projects nothing.
+func projectedSSHDoltEnv(cfgEnv map[string]string, boxPort string) (map[string]string, error) {
+	host := strings.TrimSpace(cfgEnv["GC_DOLT_HOST"])
+	port := strings.TrimSpace(cfgEnv["GC_DOLT_PORT"])
+	socket := strings.TrimSpace(cfgEnv["BEADS_DOLT_SERVER_SOCKET"])
+	managedLocal := strings.TrimSpace(cfgEnv["GC_DOLT_MANAGED_LOCAL"]) == "1"
+	boxPort = strings.TrimSpace(boxPort)
+
+	switch {
+	case host == "" && port == "" && socket == "" && !managedLocal:
+		return map[string]string{}, nil
+	case host != "" && port == "":
+		return nil, fmt.Errorf("requires both GC_DOLT_HOST and GC_DOLT_PORT when GC_DOLT_HOST is set")
+	case controllerLocalDoltHost(host):
+		if boxPort == "" {
+			return nil, fmt.Errorf("controller-local or withheld Dolt target requires %s (the box-side tunnel port)", envSSHDoltPort)
+		}
+		portNum, err := parsePort(boxPort)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", envSSHDoltPort, err)
+		}
+		host = sshBoxDoltHost
+		port = strconv.Itoa(portNum)
+	}
+
+	return map[string]string{
+		"GC_DOLT_HOST":           host,
+		"GC_DOLT_PORT":           port,
+		"BEADS_DOLT_SERVER_HOST": host,
+		"BEADS_DOLT_SERVER_PORT": port,
+		"BEADS_DOLT_AUTO_START":  "0",
+	}, nil
+}
+
+// projectSessionEnv returns a fresh session env map with Dolt target keys
+// adapted for the remote box. It never mutates cfgEnv.
+func projectSessionEnv(cfgEnv map[string]string, boxPort string) (map[string]string, error) {
+	projectedDolt, err := projectedSSHDoltEnv(cfgEnv, boxPort)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(cfgEnv)+len(projectedDolt))
+	for k, v := range cfgEnv {
+		if doltEnvReplacedKeys[k] {
+			continue
+		}
+		out[k] = v
+	}
+	for k, v := range projectedDolt {
+		out[k] = v
+	}
+	return out, nil
+}

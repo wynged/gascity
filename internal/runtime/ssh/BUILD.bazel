@@ -4,6 +4,7 @@ go_library(
     name = "ssh",
     srcs = [
         "cutover.go",
+        "dolt_env.go",
         "provider.go",
         "seams.go",
         "session_env_file.go",
@@ -21,6 +22,7 @@ go_test(
     name = "ssh_test",
     srcs = [
         "conformance_integration_test.go",
+        "dolt_env_test.go",
         "process_alive_script_test.go",
         "provider_test.go",
         "seams_test.go",
