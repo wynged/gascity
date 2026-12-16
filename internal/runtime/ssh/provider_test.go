@@ -83,7 +83,7 @@ func TestProvider_StartLaunchesTmuxSession(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	got := firstCall(f, isTmux("new-session"))
-	want := []string{"tmux", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-c", "/w", "-e", "GC_AGENT=1", "-e", "GC_RIG=2", "agent --serve"}
+	want := []string{"tmux", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-c", "/w", "-e", "GC_AGENT=1", "-e", "GC_RIG=2", "-e", "GC_SSH_BOX=u@box", "agent --serve"}
 	if !slices.Equal(got, want) {
 		t.Errorf("new-session argv =\n  %v\nwant\n  %v", got, want)
 	}
@@ -597,6 +597,7 @@ func TestProvider_StartQuotesNameWorkdirEnvCommand(t *testing.T) {
 		"tmux", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "sess-one",
 		"-c", "/path with space",
 		"-e", "GC_ALIAS=hello world",
+		"-e", "GC_SSH_BOX=u@box",
 		"-e", `GC_TEMPLATE=a'b"c`,
 		`agent --flag "a b"`,
 	}
@@ -627,6 +628,7 @@ func TestProvider_StartQuotesStagedSecretEnv(t *testing.T) {
 	wantLine := tmuxCommandLine([]string{
 		"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "sess-one",
 		"-c", "/path with space",
+		"-e", "GC_SSH_BOX=u@box",
 		"-e", "MSG=hello world",
 		"-e", "Q=a'b\"c$d#e;f\\g\nh",
 		`agent --flag "a b"`,

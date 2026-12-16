@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -49,6 +50,31 @@ func (e Endpoint) target() string {
 	}
 	return e.User + "@" + e.Host
 }
+
+// boxID names the box ep addresses the way [ParseEndpoint] reads it back:
+// [user@]host[:port], an IPv6 host bracketed. It is the value of [boxEnv] in
+// the sessions a Provider for ep starts.
+func (e Endpoint) boxID() string {
+	host := e.Host
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if e.User != "" {
+		host = e.User + "@" + host
+	}
+	if e.Port != 0 {
+		host += ":" + strconv.Itoa(e.Port)
+	}
+	return host
+}
+
+// boxEnv names, in every session the ssh runtime starts, the box the session
+// runs on ([Endpoint.boxID]). gc run inside such a session (gc runtime
+// drain-ack, gc hook) builds the city's ssh provider for the same endpoint;
+// with the marker naming that endpoint it runs the provider's commands on the
+// box it is already on, never over ssh to itself, which a box need not have a
+// key for (gs-0ea). Any other endpoint, or no marker, goes over ssh.
+const boxEnv = "GC_SSH_BOX"
 
 // ParseEndpoint parses a "[user@]host[:port]" target into an Endpoint, leaving
 // KeyPath/KnownHostsPath to ssh's own resolution (~/.ssh/config). It backs the
@@ -170,8 +196,12 @@ type Conn struct {
 
 var _ runtime.ExecProvider = (*Conn)(nil)
 
-// New returns a Conn to ep over the default ssh-client transport.
+// New returns a Conn to ep over the default ssh-client transport, or, in a
+// process whose [boxEnv] names ep, one that runs each command on this machine.
 func New(ep Endpoint) *Conn {
+	if onBox := strings.TrimSpace(os.Getenv(boxEnv)); onBox != "" && onBox == ep.boxID() {
+		return &Conn{ep: ep, run: localRunner{}}
+	}
 	return &Conn{ep: ep, run: &shellRunner{}}
 }
 
@@ -294,6 +324,40 @@ func (r *shellRunner) run(ctx context.Context, ep Endpoint, remoteArgv []string,
 			msg = err.Error()
 		}
 		return nil, -1, fmt.Errorf("ssh %s: %s", ep.target(), msg)
+	}
+	return stdout.Bytes(), 0, nil
+}
+
+// localRunner runs each command on this machine: the box a session's own gc
+// runs on ([boxEnv]). It keeps the [runner] contract: a command that ran
+// returns its exit code with a nil error, and one that could not start, or a
+// cancelled ctx, returns an error and no result. The command inherits this
+// process's environment, which inside the session is the session's own;
+// tmux finds the session's server through it, as an ssh login shell finds
+// the same default server.
+type localRunner struct{}
+
+func (localRunner) run(ctx context.Context, _ Endpoint, argv []string, stdin []byte) ([]byte, int, error) {
+	if len(argv) == 0 {
+		return nil, -1, errors.New("local box: empty argv")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, -1, fmt.Errorf("local box %s: %w", argv[0], ctx.Err())
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+			return stdout.Bytes(), exitErr.ExitCode(), nil
+		}
+		return nil, -1, fmt.Errorf("local box %s: %w", argv[0], err)
 	}
 	return stdout.Bytes(), 0, nil
 }

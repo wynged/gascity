@@ -28,9 +28,15 @@ func (p *Provider) boxDoltPort() string {
 }
 
 // projectSessionEnv adapts cfgEnv for execution on the remote box without
-// mutating cfgEnv.
+// mutating cfgEnv, and names the box in [boxEnv] so gc inside the session
+// acts on it locally.
 func (p *Provider) projectSessionEnv(cfgEnv map[string]string) (map[string]string, error) {
-	return projectSessionEnv(cfgEnv, p.boxDoltPort())
+	env, err := projectSessionEnv(cfgEnv, p.boxDoltPort())
+	if err != nil {
+		return nil, err
+	}
+	env[boxEnv] = p.conn.ep.boxID()
+	return env, nil
 }
 
 // doltEnvReplacedKeys lists the controller-side Dolt target keys that the ssh
