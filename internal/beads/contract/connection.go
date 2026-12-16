@@ -31,6 +31,46 @@ import (
 // default managed loopback behavior is desired.
 const ManagedCityHostEnv = "GC_DOLT_HOST"
 
+// ForwardedDoltEnv marks a process that runs away from the controller's
+// machine (a remote session's box) and reaches the city's managed Dolt
+// server through a forward named by GC_DOLT_HOST/GC_DOLT_PORT, such as an
+// ssh reverse tunnel. The box carries the city's checkout, so its scopes say
+// managed_city, but the server is not the box's to run: with the marker set
+// ("1"), a managed-city scope (and every rig inheriting from it) resolves to
+// that forward as an external target, and no runtime state on the box is
+// read. Runtime adapters that place sessions on another machine set it
+// (internal/runtime/ssh).
+const ForwardedDoltEnv = "GC_DOLT_FORWARDED"
+
+// DoltForwarded reports whether this process's Dolt target is a forward to a
+// managed server on another machine ([ForwardedDoltEnv] is "1").
+func DoltForwarded() bool {
+	return strings.TrimSpace(os.Getenv(ForwardedDoltEnv)) == "1"
+}
+
+// forwardedManagedCityTarget returns the forward a managed-city scope
+// resolves to under [ForwardedDoltEnv]. ok is false without the marker. A
+// marker without both GC_DOLT_HOST and GC_DOLT_PORT is an error, never a
+// fallback to box-local runtime state.
+func forwardedManagedCityTarget(target DoltConnectionTarget) (DoltConnectionTarget, bool, error) {
+	if !DoltForwarded() {
+		return DoltConnectionTarget{}, false, nil
+	}
+	host := strings.TrimSpace(os.Getenv("GC_DOLT_HOST"))
+	port := strings.TrimSpace(os.Getenv("GC_DOLT_PORT"))
+	if host == "" || port == "" {
+		return DoltConnectionTarget{}, false, fmt.Errorf("%s=1 requires GC_DOLT_HOST and GC_DOLT_PORT (got host %q, port %q)", ForwardedDoltEnv, host, port)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return DoltConnectionTarget{}, false, fmt.Errorf("%s=1: invalid GC_DOLT_PORT %q", ForwardedDoltEnv, port)
+	}
+	target.Host = host
+	target.Port = port
+	target.Socket = ""
+	target.External = true
+	return target, true, nil
+}
+
 // managedCityHost returns the host to use for managed-city Dolt
 // connections. Honors GC_DOLT_HOST as an override so containerised
 // callers can redirect away from loopback.
@@ -204,6 +244,11 @@ func resolveDoltConnectionTarget(
 				return populateExternalTarget(target, cfg)
 			}
 			return target, nil
+		}
+		if forwarded, ok, err := forwardedManagedCityTarget(target); err != nil {
+			return DoltConnectionTarget{}, err
+		} else if ok {
+			return forwarded, nil
 		}
 		port, err := readManagedRuntimePort(fs, cityRoot, portReachable)
 		if err != nil {
@@ -745,6 +790,11 @@ func resolveInheritedCityConnectionTarget(
 		}
 		if cityState.EndpointStatus != "" {
 			target.EndpointStatus = cityState.EndpointStatus
+		}
+		if forwarded, ok, err := forwardedManagedCityTarget(target); err != nil {
+			return DoltConnectionTarget{}, err
+		} else if ok {
+			return forwarded, nil
 		}
 		port, err := readManagedRuntimePort(fs, cityRoot, portReachable)
 		if err != nil {
