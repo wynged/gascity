@@ -42,6 +42,7 @@ go_test(
         "connection_bd_owned_direct_binding_test.go",
         "connection_bd_owned_server_test.go",
         "connection_dolt_mode_precedence_test.go",
+        "connection_forwarded_test.go",
         "connection_test.go",
         "files_atomic_write_test.go",
         "files_bd_nested_config_test.go",

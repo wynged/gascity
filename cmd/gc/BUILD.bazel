@@ -1699,6 +1699,7 @@ go_test(
         "dolt_data_dir_lock_rescan_linux_test.go",
         "dolt_data_dir_lock_test.go",
         "dolt_disk_preflight_test.go",
+        "dolt_env_test.go",
         "dolt_handoff_guard_test.go",
         "dolt_handoff_guard_unjournaled_test.go",
         "dolt_handoff_projection_test.go",

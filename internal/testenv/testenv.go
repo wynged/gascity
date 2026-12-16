@@ -179,6 +179,9 @@ var LeakVectorVars = []string{
 	"GC_DIR",
 	"GC_DISABLE_USAGE_METRICS",
 	"GC_DOLT",
+	// GC_DOLT_FORWARDED (internal/beads/contract.ForwardedDoltEnv) is set in
+	// a remote box's session env; a test started there must not inherit it.
+	"GC_DOLT_FORWARDED",
 	"GC_DOLT_HOST",
 	"GC_DOLT_PASSWORD",
 	"GC_DOLT_PORT",

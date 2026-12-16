@@ -1359,7 +1359,9 @@ func managedLocalDoltHost(host string) bool {
 }
 
 // externalDoltEnvOverrideTarget reports a process-local external endpoint:
-// an ambient BEADS_DOLT_SERVER_SOCKET, else a non-local GC_DOLT_HOST. The
+// an ambient BEADS_DOLT_SERVER_SOCKET, else a non-local GC_DOLT_HOST (or any
+// GC_DOLT_HOST under contract.ForwardedDoltEnv, where loopback is a forward
+// to another machine's server). The
 // socket is read through the native-open env guard, because a concurrent
 // scope's native open projects its own socket into the process env for the
 // length of the open; the GC_DOLT_* keys are never projected there.
@@ -1368,7 +1370,7 @@ func externalDoltEnvOverrideTarget() (contract.DoltConnectionTarget, bool) {
 		return contract.DoltConnectionTarget{Socket: socket, External: true}, true
 	}
 	hostOverride := strings.TrimSpace(os.Getenv("GC_DOLT_HOST"))
-	if hostOverride == "" || managedLocalDoltHost(hostOverride) {
+	if hostOverride == "" || (managedLocalDoltHost(hostOverride) && !contract.DoltForwarded()) {
 		return contract.DoltConnectionTarget{}, false
 	}
 	// Tests and runbooks use the reserved .invalid TLD as a stale ambient

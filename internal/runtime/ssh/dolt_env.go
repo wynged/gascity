@@ -40,6 +40,7 @@ func (p *Provider) projectSessionEnv(cfgEnv map[string]string) (map[string]strin
 // (GC_DOLT_USER, GC_DOLT_PASSWORD, BEADS_DOLT_*) and shared-server pins
 // (BEADS_DOLT_SHARED_SERVER, BD_DOLT_SHARED_SERVER) pass through unchanged.
 var doltEnvReplacedKeys = map[string]bool{
+	forwardedDoltEnv:           true,
 	"GC_DOLT_HOST":             true,
 	"GC_DOLT_PORT":             true,
 	"GC_DOLT_MANAGED_LOCAL":    true,
@@ -48,6 +49,12 @@ var doltEnvReplacedKeys = map[string]bool{
 	"BEADS_DOLT_SERVER_SOCKET": true,
 	"BEADS_DOLT_PORT":          true,
 }
+
+// forwardedDoltEnv marks a box session's Dolt target as a forward to a server
+// the box does not run, so gc on the box uses GC_DOLT_HOST/GC_DOLT_PORT for
+// every scope and never starts a managed Dolt from the checkout's managed_city
+// config. Keep in step with internal/beads/contract.ForwardedDoltEnv.
+const forwardedDoltEnv = "GC_DOLT_FORWARDED"
 
 // controllerLocalDoltHost reports whether host addresses the controller's own
 // machine (empty, localhost, any loopback IP, or an unspecified address,
@@ -88,7 +95,10 @@ func controllerLocalDoltHost(host string) bool {
 //
 // Explicit non-local GC_DOLT_HOST values pass through unchanged (still setting
 // BEADS_DOLT_SERVER_HOST/PORT mirrors and BEADS_DOLT_AUTO_START=0) and do not
-// require boxPort. An empty host, port, and socket without
+// require boxPort. Every projected target also sets GC_DOLT_FORWARDED=1
+// ([forwardedDoltEnv]): the box's own gc reads the checkout's managed_city
+// config, and without the marker it resolves its own runtime state and starts
+// an empty managed Dolt beside the tunnel. An empty host, port, and socket without
 // GC_DOLT_MANAGED_LOCAL=1 means no Dolt target and projects nothing.
 func projectedSSHDoltEnv(cfgEnv map[string]string, boxPort string) (map[string]string, error) {
 	host := strings.TrimSpace(cfgEnv["GC_DOLT_HOST"])
@@ -120,6 +130,7 @@ func projectedSSHDoltEnv(cfgEnv map[string]string, boxPort string) (map[string]s
 		"BEADS_DOLT_SERVER_HOST": host,
 		"BEADS_DOLT_SERVER_PORT": port,
 		"BEADS_DOLT_AUTO_START":  "0",
+		forwardedDoltEnv:         "1",
 	}, nil
 }
 

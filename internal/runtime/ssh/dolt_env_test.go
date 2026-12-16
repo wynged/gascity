@@ -502,3 +502,37 @@ func TestProvider_RelaunchProjectsWithheldDoltEnvAndFailsWithoutBoxPort(t *testi
 		}
 	})
 }
+
+// Every projected Dolt target is a forward to a server the box does not run:
+// the box's gc must use it and never start its own (gs-lun: hill ants
+// claimed against an empty box-local Dolt gc started from the checkout's
+// managed_city config). The marker reaches the box only with a target.
+func TestProjectedSSHDoltEnv_MarksProjectedTargetForwarded(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfgEnv  map[string]string
+		boxPort string
+		want    bool
+	}{
+		{"withheld managed-local", runtimetest.WithheldManagedDoltEnv(), "33399", true},
+		{"controller loopback", map[string]string{"GC_DOLT_HOST": "127.0.0.1", "GC_DOLT_PORT": "40014"}, "33399", true},
+		{"empty target with box port", map[string]string{"GC_AGENT": "worker"}, "33399", true},
+		{"explicit remote host", map[string]string{"GC_DOLT_HOST": "dolt.example.com", "GC_DOLT_PORT": "3307"}, "", true},
+		{"no target, no box port", map[string]string{"GC_AGENT": "worker", forwardedDoltEnv: "1"}, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := projectSessionEnv(tc.cfgEnv, tc.boxPort)
+			if err != nil {
+				t.Fatalf("projectSessionEnv: %v", err)
+			}
+			v, ok := got[forwardedDoltEnv]
+			if tc.want && v != "1" {
+				t.Fatalf("%s = %q (present %v), want \"1\"; env %v", forwardedDoltEnv, v, ok, got)
+			}
+			if !tc.want && ok {
+				t.Fatalf("%s = %q reached a box with no Dolt target", forwardedDoltEnv, v)
+			}
+		})
+	}
+}
