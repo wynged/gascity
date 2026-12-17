@@ -36,11 +36,9 @@ var v2RefusalCases = []struct {
 	{"chat idle_timeout", func(c *config.City) { c.ChatSessions.IdleTimeout = "30m" }, "[chat_sessions] idle_timeout", "PAR-CHAT"},
 	{"k8s", func(c *config.City) { c.Session.Provider = "k8s" }, `[session] provider = "k8s"`, "PAR-K8S"},
 	{"hybrid", func(c *config.City) { c.Session.Provider = "hybrid" }, `[session] provider = "hybrid"`, "PAR-K8S"},
-	{"hybrid ssh", func(c *config.City) { c.Session.Provider = "hybrid"; c.Session.RemoteProvider = "ssh:ops@box:22" }, `[session] provider = "hybrid"`, "PAR-SSH"},
 	{"herdr", func(c *config.City) { c.Session.Provider = " herdr " }, `[session] provider = "herdr"`, "PAR-HERDR"},
 	{"t3bridge", func(c *config.City) { c.Session.Provider = "t3bridge" }, `[session] provider = "t3bridge"`, "PAR-T3"},
 	{"exec t3bridge script", func(c *config.City) { c.Session.Provider = "exec:/opt/bin/gc-session-t3" }, `[session] provider = "exec:/opt/bin/gc-session-t3"`, "PAR-T3"},
-	{"ssh", func(c *config.City) { c.Session.Provider = "ssh:ops@box:22" }, `[session] provider = "ssh:ops@box:22"`, "PAR-SSH"},
 }
 
 // v2City is an admissible v2 city that mutate turns into the case under test.
@@ -211,9 +209,12 @@ func TestLatchRefusalNamesParityPR(t *testing.T) {
 // runtime is admitted only when its handshake is v2-ready (PAR-EXEC), and
 // for each exec fixture (no handshake, observe.v1 without
 // report-attachment, ready, a broken handshake) the latch admits exactly
-// the providers the registry builds that read fresh. herdr and k8s, which
-// cannot read fresh, refuse. A runtime added to the allowlist must read
-// fresh, or this fails.
+// the providers the registry builds that read fresh. An ssh runtime, and
+// hybrid with an ssh remote leg, are admitted (PAR-SSH), and every leaf the
+// registry builds for them meets the same bar and kills exact session
+// objects. herdr and k8s, which cannot read fresh, refuse, and so does
+// hybrid over k8s. A runtime added to the allowlist must read fresh, or
+// this fails.
 func TestV2RunsOnlyOnRuntimesThatReadFresh(t *testing.T) {
 	want := map[string]bool{"": true, "tmux": true, "acp": true, "subprocess": true, "fake": true, "fail": true}
 	if !maps.Equal(v2SessionRuntimesAdmitted, want) {
@@ -227,6 +228,50 @@ func TestV2RunsOnlyOnRuntimesThatReadFresh(t *testing.T) {
 	for name, p := range map[string]runtime.Provider{"herdr": (*herdr.Provider)(nil), "k8s": (*k8s.Provider)(nil)} {
 		if v2SessionRuntimesAdmitted[name] || runtime.FreshReadable(p) {
 			t.Errorf("%s: admitted %t, reads fresh %t; want refused, and not fresh (else revisit ruling (c))", name, v2SessionRuntimesAdmitted[name], runtime.FreshReadable(p))
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		provider string
+		remote   string
+		admitted bool
+	}{
+		{"ssh", "ssh:ops@box:22", "", true},
+		{"hybrid over ssh", "hybrid", "ssh:ops@box:22", true},
+		{"hybrid over k8s", "hybrid", "k8s", false},
+	} {
+		cfg := v2City(func(c *config.City) { c.Session.Provider, c.Session.RemoteProvider = tc.provider, tc.remote })
+		if admitted := len(v2LatchRefusals(cfg, "", nil)) == 0; admitted != tc.admitted {
+			t.Errorf("%s: admitted %t, want %t", tc.name, admitted, tc.admitted)
+			continue
+		}
+		if !tc.admitted {
+			continue
+		}
+		sp, err := runtimeRegistry.New(tc.provider, cfg.Session, "test-city", t.TempDir())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		leaves := []runtime.Provider{sp}
+		if b, ok := sp.(runtime.BackendsProvider); ok {
+			leaves = nil
+			for _, backend := range b.Backends() {
+				leaves = append(leaves, backend.Provider)
+			}
+		}
+		for _, leaf := range leaves {
+			_, killer := leaf.(runtime.SessionObjectKiller)
+			identity := false
+			if o, ok := leaf.(runtime.IdentityObserver); ok {
+				identity = o.IdentityObservable()
+			}
+			if _, batch := leaf.(runtime.EnvironmentBatchProvider); batch {
+				identity = true // tmux reads identity from its batched environment
+			}
+			if !runtime.FreshReadable(leaf) || !runtime.ListRunningAttested(leaf) || !identity || !killer || !leaf.Capabilities().CanReportAttachment {
+				t.Errorf("%s: leaf %T reads fresh %t, listing attested %t, identity readable %t, kills objects %t, reports attachment %t; want all",
+					tc.name, leaf, runtime.FreshReadable(leaf), runtime.ListRunningAttested(leaf), identity, killer, leaf.Capabilities().CanReportAttachment)
+			}
 		}
 	}
 	for _, f := range execAdmissionFixtures(t) {
@@ -436,6 +481,33 @@ func TestV2LatchJudgesTheEffectiveProvider(t *testing.T) {
 	}
 }
 
+// PAR-SSH: an ssh session runtime, and hybrid whose remote leg is one, latch
+// v2, explicit or by default, with no refusal; hybrid over any other remote
+// keeps its refusal (TestV2LatchHybridParityPRFollowsRemoteProvider).
+func TestV2LatchAdmitsSSHRuntimes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*config.City)
+	}{
+		{"ssh", func(c *config.City) { c.Session.Provider = "ssh:ops@box:22" }},
+		{"ssh host only", func(c *config.City) { c.Session.Provider = "ssh:hill" }},
+		{"hybrid over ssh", func(c *config.City) { c.Session.Provider = "hybrid"; c.Session.RemoteProvider = "ssh:hill" }},
+		{"hybrid over ssh with user and port", func(c *config.City) { c.Session.Provider = "hybrid"; c.Session.RemoteProvider = " ssh:ops@hill:2222 " }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := v2LatchRefusals(v2City(tc.mutate), "", nil); len(got) != 0 {
+				t.Fatalf("v2LatchRefusals = %+v, want none", got)
+			}
+			if mode, err := latchReconcilerMode(v2City(tc.mutate), "", noEnv); err != nil || mode != reconcilerV2 {
+				t.Errorf("explicit v2 latches %s (err %v), want v2", mode, err)
+			}
+			if mode, err := latchReconcilerMode(v2DefaultCity(tc.mutate), "", noEnv); err != nil || mode != reconcilerV2 {
+				t.Errorf("unset session_reconciler latches %s (err %v), want v2", mode, err)
+			}
+		})
+	}
+}
+
 func TestV2LatchHybridParityPRFollowsRemoteProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -444,8 +516,6 @@ func TestV2LatchHybridParityPRFollowsRemoteProvider(t *testing.T) {
 	}{
 		{"default k8s", "", "PAR-K8S"},
 		{"explicit k8s", "k8s", "PAR-K8S"},
-		{"ssh", "ssh:hill", "PAR-SSH"},
-		{"ssh with user and port", " ssh:ops@hill:2222 ", "PAR-SSH"},
 		{"herdr", "herdr", "PAR-HERDR"},
 		{"t3bridge", "t3bridge", "PAR-T3"},
 		{"legacy exec t3bridge", "exec:/opt/bin/gc-session-t3", "PAR-T3"},

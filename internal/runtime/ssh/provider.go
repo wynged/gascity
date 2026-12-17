@@ -88,6 +88,10 @@ var (
 	_ runtime.SleepCapabilityProvider     = (*Provider)(nil)
 	_ runtime.AttachmentObserverWithError = (*Provider)(nil)
 	_ runtime.LivenessObserverWithError   = (*Provider)(nil)
+	_ runtime.FreshLivenessObserver       = (*Provider)(nil)
+	_ runtime.IdentityObserver            = (*Provider)(nil)
+	_ runtime.SessionObjectKiller         = (*Provider)(nil)
+	_ runtime.ListingAttestation          = (*Provider)(nil)
 )
 
 // defaultPostStartSettle is how long Start waits before re-checking that a
@@ -739,32 +743,14 @@ func (p *Provider) ProcessAlive(name string, processNames []string) bool {
 	return alive || err != nil // could-not-tell is not dead
 }
 
-// ObserveLivenessWithError implements [runtime.LivenessObserverWithError]:
-// whether the session exists and, given processNames, whether the agent runs
-// in it. A box that cannot be reached, or that refuses this client, yields an
-// error (see [transportFailed]) and a zero Liveness, never "absent".
+// ObserveLivenessWithError implements [runtime.LivenessObserverWithError]
+// with the same fresh read as [Provider.ObserveLivenessSince]: whether the
+// session exists, its tmux object, and, given processNames, whether the agent
+// runs in it. A box that cannot be reached, or that refuses this client, or
+// whose tmux fails in a way that does not prove the session gone, yields an
+// error and a zero Liveness, never "absent".
 func (p *Provider) ObserveLivenessWithError(name string, processNames []string) (runtime.Liveness, error) {
-	if checkName(name) != nil {
-		return runtime.Liveness{}, nil
-	}
-	ctx, cancel := p.verbContext()
-	defer cancel()
-	running, err := p.hasSessionWithError(ctx, name)
-	if err != nil {
-		return runtime.Liveness{}, fmt.Errorf("ssh observe %q: %w", name, err)
-	}
-	if !running {
-		return runtime.Liveness{}, nil
-	}
-	names := proctable.ProcessNameSet(processNames)
-	if len(names) == 0 {
-		return runtime.Liveness{Running: true, Alive: true}, nil
-	}
-	alive, err := p.processAlive(ctx, name, names)
-	if err != nil {
-		return runtime.Liveness{}, fmt.Errorf("ssh observe %q: %w", name, err)
-	}
-	return runtime.Liveness{Running: true, Alive: alive}, nil
+	return p.ObserveLivenessSince(name, processNames, time.Time{})
 }
 
 // processAlive is ProcessAlive's remote probe for a checked name and a
@@ -778,7 +764,13 @@ func (p *Provider) processAlive(ctx context.Context, name string, names map[stri
 	if err != nil {
 		return false, err
 	}
-	alive, degraded := paneTreeRunsNames(string(out), names)
+	return p.judgePaneTrees(string(out), names), nil
+}
+
+// judgePaneTrees reads a process probe's output ([paneTreeRunsNames]): alive,
+// or degraded, which reads alive and is logged once per episode.
+func (p *Provider) judgePaneTrees(out string, names map[string]struct{}) bool {
+	alive, degraded := paneTreeRunsNames(out, names)
 	if degraded {
 		if !p.psDegraded.Swap(true) {
 			log.Printf("ssh provider %s: process snapshot degraded, retaining tmux pane liveness for ProcessAlive", p.conn.ep.target())
@@ -786,7 +778,7 @@ func (p *Provider) processAlive(ctx context.Context, name string, names map[stri
 	} else {
 		p.psDegraded.Store(false)
 	}
-	return alive, nil
+	return alive || degraded
 }
 
 // processAliveScript lists the session's pane pids, then the box's process
@@ -798,7 +790,15 @@ func (p *Provider) processAlive(ctx context.Context, name string, names map[stri
 // AWK (macOS's awk) rejects a -v value holding a newline.
 func processAliveScript(name string) string {
 	return "panes=$(tmux list-panes -s -t " + shellQuote([]string{paneTarget(name)}) + " -F " + shellQuote([]string{runtime.TmuxAgentPaneMarkerFormat + " #{pane_pid}"}) + ") || exit 3\n" +
-		"echo \"$panes\"\n" +
+		paneProcessTablesScript()
+}
+
+// paneProcessTablesScript is the tail of a box script that has set $panes to
+// "<mark> <pid>" pane rows: it echoes them, then the process table's comm and
+// args passes filtered to the panes' trees, the output [paneTreeRunsNames]
+// reads.
+func paneProcessTablesScript() string {
+	return "echo \"$panes\"\n" +
 		"roots=$(echo \"$panes\" | awk '{printf \"%s \", $2}')\n" +
 		"echo " + processSectionComm + "\n" +
 		"ps -A -o pid= -o ppid= -o comm= | awk -v roots=\"$roots\" " + shellQuote([]string{processTreeAwk}) + "\n" +
@@ -1101,15 +1101,20 @@ func (p *Provider) RemoveMeta(name, key string) error {
 }
 
 // ListRunning returns the names of tmux sessions whose names have the prefix.
+// The list is complete ([Provider.ListRunningComplete]): the box's tmux
+// listed its sessions, or proved it holds none (no server listens on its
+// socket; see [tmuxAnswer]). A box that cannot be reached, or that refuses
+// this client, or whose tmux fails otherwise, is an error, never an empty
+// list.
 func (p *Provider) ListRunning(prefix string) ([]string, error) {
 	ctx, cancel := p.verbContext()
 	defer cancel()
-	out, code, err := p.tmux(ctx, "", "list-sessions", "-F", "#{session_name}")
+	out, absent, err := p.runTmuxAnswer(ctx, "", tmuxAnswer([]string{"list-sessions", "-F", "#{session_name}"}, true)+printOut)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ssh list-sessions: %w", err)
 	}
-	if code != 0 || out == "" {
-		return []string{}, nil // no server / no sessions
+	if absent {
+		return []string{}, nil // no server: no sessions
 	}
 	var names []string
 	for _, line := range strings.Split(out, "\n") {
@@ -1153,15 +1158,16 @@ func (p *Provider) RunLive(_ string, _ runtime.Config) error { return nil }
 
 // Capabilities reports what this provider can observe. Activity is reported
 // via tmux #{window_activity}. A human can attach a terminal (Attach runs
-// ssh -t), which keeps the destructive-action fence on its quiet window for
-// a session someone may be watching. Attachment is observable (IsAttached
-// queries #{session_attached}) but — matching the Kubernetes provider — is
-// left undeclared so idle-sleep resolves to timed-only on a remote box;
-// revisit once attachment-aware sleep is validated against a real remote.
+// ssh -t), and attachment is reported ([Provider.IsAttachedWithError] reads
+// #{session_attached}, and an unreachable box holds), so the destructive-
+// action fence holds on an attached session rather than waiting out a quiet
+// window. Idle sleep stays timed-only on a remote box
+// ([Provider.SleepCapability]), which the attachment report does not change.
 func (p *Provider) Capabilities() runtime.ProviderCapabilities {
 	return runtime.ProviderCapabilities{
-		CanReportActivity: true, // tmux #{window_activity}
-		CanAttachTTY:      true, // Attach: ssh -t ... tmux attach
+		CanReportActivity:   true, // tmux #{window_activity}
+		CanReportAttachment: true, // tmux #{session_attached}
+		CanAttachTTY:        true, // Attach: ssh -t ... tmux attach
 	}
 }
 

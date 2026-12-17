@@ -34,6 +34,14 @@ func isTmux(sub string) func([]string) bool {
 	return func(argv []string) bool { return len(argv) >= 2 && argv[0] == "tmux" && argv[1] == sub }
 }
 
+// isBoxScript matches a box script built on tmuxAnswer that runs the tmux
+// subcommand sub.
+func isBoxScript(sub string) func([]string) bool {
+	return func(argv []string) bool {
+		return len(argv) == 3 && argv[0] == "sh" && argv[1] == "-c" && strings.Contains(argv[2], "out=$(tmux '"+sub+"'")
+	}
+}
+
 // isStagingScript matches the secret-env staging call: execScript runs a bare
 // `sh` and feeds the script on stdin.
 func isStagingScript(argv []string) bool { return len(argv) == 1 && argv[0] == "sh" }
@@ -521,7 +529,7 @@ func TestProvider_LastActivityIsNewestWindow(t *testing.T) {
 
 func TestProvider_ListRunningFiltersByPrefix(t *testing.T) {
 	f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
-		if isTmux("list-sessions")(argv) {
+		if isBoxScript("list-sessions")(argv) {
 			return []byte("sess-1\nsess-2\nother\n"), 0, nil
 		}
 		return nil, 0, nil

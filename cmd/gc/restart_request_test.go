@@ -722,12 +722,13 @@ func TestRowFirstRestartWorkerSiteTakesTheCheckedWrite(t *testing.T) {
 
 // TestRestartWorkerSiteExemptionNeedsV2ToRefuseRemoteRuntimes pins today's
 // state since v2 admits remote exec runtimes (PAR-EXEC; the owner's decision
-// of 2026-11-04): a v2-ready script that declares no locality latches v2,
-// explicit or by default, and counts as remote, but with no worker-site
-// descriptor its city's restart writes stay CAS-only (restartRecordsOnlyByCAS
-// asks the controller, which latched v2). ssh, k8s and hybrid are still
-// refused. TestCN2WorkerSiteOfAV2CityNeverTakesTheCheckedWrite pins the
-// worker-site side CN-2 inherits.
+// of 2026-11-04) and ssh runtimes (PAR-SSH): a v2-ready script that declares
+// no locality, an ssh box, and hybrid over one latch v2, explicit or by
+// default, and count as remote, but with no worker-site descriptor their
+// city's restart writes stay CAS-only (restartRecordsOnlyByCAS asks the
+// controller, which latched v2). k8s, and hybrid over it, are still refused.
+// TestCN2WorkerSiteOfAV2CityNeverTakesTheCheckedWrite pins the worker-site
+// side CN-2 inherits.
 func TestRestartWorkerSiteExemptionNeedsV2ToRefuseRemoteRuntimes(t *testing.T) {
 	remote := writeRPPScript(t, `[ "$1" = protocol ] && { echo '{"version":0,"capabilities":["observe.v1","report-attachment"]}'; exit 0; }; exit 2
 `)
@@ -740,6 +741,8 @@ func TestRestartWorkerSiteExemptionNeedsV2ToRefuseRemoteRuntimes(t *testing.T) {
 			c.Session.Provider = "cloudflare"
 			c.Runtimes = map[string]config.DiscoveredRuntime{"cloudflare": {Name: "cloudflare", PackName: "runtime-cloudflare", Command: remote}}
 		}},
+		{"ssh", func(c *config.City) { c.Session.Provider = "ssh:ops@box:22" }},
+		{"hybrid over ssh", func(c *config.City) { c.Session.Provider = "hybrid"; c.Session.RemoteProvider = "ssh:ops@box:22" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if mode, err := latchReconcilerMode(v2City(tc.runtime), "", noEnv); err != nil || mode != reconcilerV2 {
@@ -768,7 +771,6 @@ func TestRestartWorkerSiteExemptionNeedsV2ToRefuseRemoteRuntimes(t *testing.T) {
 		name    string
 		runtime func(*config.City)
 	}{
-		{"ssh", func(c *config.City) { c.Session.Provider = "ssh:ops@box:22" }},
 		{"k8s", func(c *config.City) { c.Session.Provider = "k8s" }},
 		{"hybrid", func(c *config.City) { c.Session.Provider = "hybrid" }},
 	} {

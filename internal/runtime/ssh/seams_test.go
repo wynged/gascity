@@ -114,8 +114,8 @@ func TestSeamsSshCapabilitiesAndTransport(t *testing.T) {
 	if caps := rt.Capabilities(); !caps.ReportActivity {
 		t.Fatalf("PlaceCapabilities = %+v; want ReportActivity true", caps)
 	}
-	if tp.Capabilities().ReportAttachment {
-		t.Fatal("TransportCapabilities.ReportAttachment should be false for ssh")
+	if !tp.Capabilities().ReportAttachment {
+		t.Fatal("TransportCapabilities.ReportAttachment should be true for ssh: IsAttachedWithError reads #{session_attached}")
 	}
 	if tp.Name() != "tmux" {
 		t.Fatalf("Name = %q; want tmux", tp.Name())
@@ -256,15 +256,16 @@ func TestSeamsSshStageAndTeardown(t *testing.T) {
 	}
 }
 
-// ListRunning is not complete here: a remote non-zero exit reads as zero
-// sessions. An error-free listing is therefore no proof of absence, and the
-// provider must stay unattested until its listing reports that gap.
-// Kills: a listing attestation declared while ListRunning still omits live
-// sessions.
-func TestListRunningIsNotAttested(t *testing.T) {
-	for _, sp := range []any{(*Provider)(nil), (*seamBackedProvider)(nil)} {
-		if _, ok := sp.(runtime.ListingAttestation); ok {
-			t.Errorf("%T declares runtime.ListingAttestation", sp)
+// ListRunning is complete (PAR-SSH): an error-free listing is the box's tmux
+// listing every session, or proving it holds none, and every other failure
+// is an error (TestListRunningNeverReadsCouldNotTellAsEmpty), so both the raw
+// and the production provider attest it.
+// Kills: an attestation dropped from either.
+func TestListRunningIsAttested(t *testing.T) {
+	raw := providerWith(&fakeRunner{})
+	for _, sp := range []runtime.Provider{raw, newSeamBacked(raw)} {
+		if !runtime.ListRunningAttested(sp) {
+			t.Errorf("%T does not attest its listing", sp)
 		}
 	}
 }
