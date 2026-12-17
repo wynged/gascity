@@ -2,8 +2,10 @@ package supervisor
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,7 +69,19 @@ type Section struct {
 	// but leaves the read-auth keys as they were.
 	ReadAuthVerifyKey string `toml:"read_auth_verify_key,omitempty"`
 	ReadAuthRequired  bool   `toml:"read_auth_required,omitempty"`
+	// WorkerPort is the worker listener's port: a second listener that serves
+	// only /v0/city/{cityName}/worker/* and admits every request there only on
+	// a session's worker bearer, never on loopback. Remote boxes reach it
+	// through an ssh -R tunnel. 0 (unset) is DefaultWorkerPort; a negative
+	// port disables the listener.
+	WorkerPort int `toml:"worker_port,omitempty"`
+	// WorkerBind is the worker listener's bind address, default "127.0.0.1".
+	// It is not inherited from Bind.
+	WorkerBind string `toml:"worker_bind,omitempty"`
 }
+
+// DefaultWorkerPort is the worker listener's port when worker_port is unset.
+const DefaultWorkerPort = 8373
 
 // PublicationConfig holds machine-wide publication policy for workspace
 // services. Hosted publication is the only supported provider in v0.
@@ -150,6 +164,23 @@ func (s Section) PortOrDefault() int {
 		return 8372
 	}
 	return s.Port
+}
+
+// WorkerListenAddr returns the worker listener's host:port, and false when
+// worker_port is negative (the listener is disabled).
+func (s Section) WorkerListenAddr() (string, bool) {
+	port := s.WorkerPort
+	switch {
+	case port < 0:
+		return "", false
+	case port == 0:
+		port = DefaultWorkerPort
+	}
+	bind := strings.TrimSpace(s.WorkerBind)
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	return net.JoinHostPort(bind, strconv.Itoa(port)), true
 }
 
 // PatrolIntervalDuration returns the patrol interval as a time.Duration.
@@ -307,8 +338,8 @@ func PublicationsPath(cityPath string) string {
 }
 
 // seedIsolatedSupervisorConfig writes a private supervisor.toml for an
-// isolated GC_HOME (a test binary, or GC_ISOLATED=1). Its API port comes from
-// loopbackport.Reserve: outside the kernel's ephemeral range where a band is
+// isolated GC_HOME (a test binary, or GC_ISOLATED=1). Its API port and its
+// worker listener's port come from loopbackport.Reserve: outside the kernel's ephemeral range where a band is
 // free above 10000 and, on Linux, leased netns-wide, so concurrent isolated
 // homes are not seeded the same port (ga-96smfk.87).
 func seedIsolatedSupervisorConfig(path string) (bool, error) {
@@ -322,7 +353,11 @@ func seedIsolatedSupervisorConfig(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	data := []byte(fmt.Sprintf("[supervisor]\nport = %d\n", port))
+	workerPort, err := loopbackport.Reserve()
+	if err != nil {
+		return false, err
+	}
+	data := []byte(fmt.Sprintf("[supervisor]\nport = %d\nworker_port = %d\n", port, workerPort))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		if os.IsExist(err) {
