@@ -20,6 +20,14 @@ import (
 // in a way that does not prove the session gone is "could not tell", an
 // error, never absent, dead, a corpse or a zombie.
 
+// The ssh provider's v2 surface, checked at compile time.
+var (
+	_ runtime.FreshLivenessObserver = (*Provider)(nil)
+	_ runtime.IdentityObserver      = (*Provider)(nil)
+	_ runtime.SessionObjectKiller   = (*Provider)(nil)
+	_ runtime.ListingAttestation    = (*Provider)(nil)
+)
+
 // absentMark is the line a box script prints when the box's tmux proved
 // nothing is there ([tmuxAnswer]).
 const absentMark = "--gc-absent--"
