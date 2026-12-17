@@ -831,6 +831,9 @@ go_library(
         "work_record_gate.go",
         "work_release.go",
         "work_routing_metadata.go",
+        "worker_bearer.go",
+        "worker_bearer_other.go",
+        "worker_bearer_unix.go",
         "worker_handle.go",
         "workflow_trace_rotation.go",
         "write_auth_boot_warning.go",
@@ -999,6 +1002,39 @@ go_library(
         "@org_golang_x_sys//unix",
         "@org_golang_x_term//:term",
     ] + select({
+        "@rules_go//go/platform:aix": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:android": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//internal/connect/tokenrender",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//internal/connect/tokenrender",
+        ],
         "@rules_go//go/platform:windows": [
             "@org_golang_x_sys//windows",
         ],
@@ -2617,6 +2653,7 @@ go_test(
         "work_record_gate_owner_test.go",
         "work_record_gate_test.go",
         "work_release_test.go",
+        "worker_bearer_test.go",
         "worker_boundary_import_test.go",
         "worker_handle_test.go",
         "worker_site_test.go",

@@ -5686,8 +5686,10 @@ gc storage recover-stranded [flags]
 A remote stage is a copy of a city on a host that runs sessions for a
 controller elsewhere (a K8S pod, an SSH host). On a remote stage of a split
 city every infrastructure class refuses, naming the controller's city, and no
-local binding is ever created. K8S pods are marked automatically; mark an SSH
-host's city directory with this command.
+local binding is ever created. K8S pods, and the sessions the ssh runtime
+starts, are marked automatically through their environment; mark an SSH
+host's city directory with this command so a gc run outside those sessions
+is a remote stage too.
 
 ```
 gc storage remote-stage

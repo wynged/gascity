@@ -54,9 +54,11 @@ func remoteStagePath(cityPath string) string {
 }
 
 // The remote-stage environment. A pod's spec sets these (internal/runtime/k8s
-// remoteStageEnv, and gc-session-k8s's manifest), so a gc process started from
-// the pod's environment is a remote stage from its first instruction, before
-// and regardless of the on-disk record. That covers the entrypoint, the agent
+// remoteStageEnv, and gc-session-k8s's manifest), and the ssh provider sets
+// them on every box session (internal/runtime/ssh remoteStageSessionEnv), so
+// a gc process started from the pod's or session's environment is a remote
+// stage from its first instruction, before and regardless of the on-disk
+// record. That covers the entrypoint, the agent
 // and its tmux server (the k8s provider re-exports them through su for
 // LINUX_USERNAME pods), and kubectl exec'd commands. A process started with a
 // deliberately cleared environment (another su -, env -i) is not covered by
@@ -221,8 +223,10 @@ func newStorageRemoteStageCmd(stdout, stderr io.Writer) *cobra.Command {
 		Long: `A remote stage is a copy of a city on a host that runs sessions for a
 controller elsewhere (a K8S pod, an SSH host). On a remote stage of a split
 city every infrastructure class refuses, naming the controller's city, and no
-local binding is ever created. K8S pods are marked automatically; mark an SSH
-host's city directory with this command.`,
+local binding is ever created. K8S pods, and the sessions the ssh runtime
+starts, are marked automatically through their environment; mark an SSH
+host's city directory with this command so a gc run outside those sessions
+is a remote stage too.`,
 	}
 	var controller, name string
 	mark := &cobra.Command{
