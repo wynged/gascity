@@ -564,7 +564,8 @@ Unsupported with non-empty effective MCP:
 - `subprocess` sessions whose real workdir differs from scope root
 - `k8s`
 - `acp`
-- `hybrid`
+- `hybrid` sessions routed to the remote backend (a session routed to the
+  local tmux backend is supported as `tmux` is)
 - any unresolved runtime topology that cannot receive the provider-native file
 
 This `subprocess` limitation is an implementation reality, not a conceptual MCP

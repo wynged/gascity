@@ -26,13 +26,13 @@ type materializationRuntime struct {
 	host runtime.HostCapabilities
 }
 
-// cityMaterializationRuntime returns the materialization view of cfg's
-// [session] provider.
+// cityMaterializationRuntime returns the session-agnostic materialization
+// view of cfg's [session] provider (see materializationRuntimeFor).
 func cityMaterializationRuntime(cfg *config.City, cityPath string) materializationRuntime {
 	if cfg == nil {
-		return materializationRuntimeFor(nil, "", cityPath, "")
+		return materializationRuntimeFor(nil, "", cityPath, "", "")
 	}
-	return materializationRuntimeFor(cfg, cfg.EffectiveCityName(), cityPath, cfg.Session.Provider)
+	return materializationRuntimeFor(cfg, cfg.EffectiveCityName(), cityPath, cfg.Session.Provider, "")
 }
 
 // materializationRuntimeFor returns the materialization view of a session
@@ -43,13 +43,43 @@ func cityMaterializationRuntime(cfg *config.City, cityPath string) materializati
 // register reports no host capabilities: its config load already fails on
 // that (validatePackRuntimeRegistrations), and claiming nothing is the safe
 // reading meanwhile.
-func materializationRuntimeFor(cfg *config.City, cityName, cityPath, name string) materializationRuntime {
+//
+// The hybrid runtime guarantees nothing city-wide, because each session runs
+// on one of two backends, so its host capabilities are its backend's:
+// sessionName's backend when sessionName is set (materializationLeg), and the
+// local tmux backend for a session-agnostic view (sessionName empty). That
+// view feeds stage 1, which writes on the controller's host, where only
+// local sessions read.
+func materializationRuntimeFor(cfg *config.City, cityName, cityPath, name, sessionName string) materializationRuntime {
 	name = strings.TrimSpace(name)
 	reg, err := runtimeRegistryForCity(cfg)
 	if err != nil {
 		return materializationRuntime{name: name}
 	}
-	return materializationRuntime{name: name, host: reg.HostCapabilities(name, cityName, cityPath)}
+	leg := materializationLeg(cfg, name, sessionName)
+	return materializationRuntime{name: name, host: reg.HostCapabilities(leg, cityName, cityPath)}
+}
+
+// materializationLeg returns the runtime selection name whose host
+// capabilities apply to sessionName under the selection name. Only hybrid
+// maps: to the backend newHybridProvider routes sessionName to, or to its
+// local tmux backend when sessionName is empty.
+func materializationLeg(cfg *config.City, name, sessionName string) string {
+	if name != "hybrid" {
+		return name
+	}
+	if sessionName == "" {
+		return "tmux"
+	}
+	var sc config.SessionConfig
+	if cfg != nil {
+		sc = cfg.Session
+	}
+	return hybridRoutingContext{
+		SessionName:    sessionName,
+		RemoteProvider: sc.RemoteProvider,
+		RemoteMatch:    hybridRemoteMatch(sc),
+	}.resolve(name)
 }
 
 // legacyStage1RuntimeNames and legacyStage2RuntimeNames are the selection
@@ -70,9 +100,9 @@ var (
 // filesystem, so it requires only that the agent's runtime read that host
 // filesystem — not that it execute PreStart. By registration today, tmux
 // (the default), subprocess, herdr and an exec runtime whose handshake
-// declares fs.host with locality=local guarantee it; acp, k8s, ssh:, hybrid
-// (whose sessions may route to k8s at spawn time) and every other exec
-// runtime do not.
+// declares fs.host with locality=local guarantee it; acp, k8s, ssh: and
+// every other exec runtime do not. Hybrid reports the capabilities of the
+// backend a session routes to (materializationRuntimeFor).
 //
 // Separate from isStage2EligibleSession, which also requires the runtime to
 // execute PreStart on the host.
@@ -98,9 +128,9 @@ func canStage1Materialize(rt materializationRuntime, agent *config.Agent) bool {
 // another filesystem (a pod, a container) gets it in the wrong place. By
 // registration today, tmux (the default), herdr and an exec runtime whose
 // handshake declares fs.host with locality=local qualify; subprocess reads
-// the host filesystem but does not execute PreStart; hybrid does not
-// qualify because a configured RemoteMatch routes some sessions to its remote
-// backend.
+// the host filesystem but does not execute PreStart; under hybrid, a session
+// qualifies when it routes to the local tmux backend
+// (materializationRuntimeFor).
 //
 // Agent.Session == "acp" overrides the city-level runtime per agent: even in
 // a tmux city, an ACP agent is ineligible because the session runs
