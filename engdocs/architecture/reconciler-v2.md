@@ -74,6 +74,19 @@ refused, the refusal's fix naming the capabilities its handshake lacks, or
 the error that kept it from being read. `input-fence` is not required:
 doctor warns when v2 runs without it.
 
+v2 also runs on an ssh session runtime (`ssh:<endpoint>`), and on hybrid
+whose remote leg is one (its local leg is tmux; v2 reads each session on
+the leg its name routes to), with no probe (PAR-SSH). The ssh provider
+meets the same bar over the connection, on the box's own tmux
+(`internal/runtime/ssh/session_object.go`): a fresh read reporting the
+session object, an attested listing, an identity read, an attachment report
+and the exact-object kills tmux runs. Only the box's tmux answer proves a
+session gone: a server without the session, or no server on a socket path
+that no process on the box holds bound. A box that cannot be reached, that
+refuses the client, or whose tmux fails otherwise is unknown to every read
+and kill, never absent, dead or gone. k8s, and hybrid over any other
+remote, stay refused (PAR-K8S).
+
 The handshake is the one thing the admission decision reads that is not
 config. `execReadiness` runs `<script> protocol` (10s bound, the city's
 name and path in its env, as the provider runs it) once per version of the

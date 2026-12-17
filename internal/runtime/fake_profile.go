@@ -150,7 +150,7 @@ func NewFakeProfile(p Profile, b ProfileBackend) Provider {
 	case ProfileExec, ProfileExecV2:
 		return execProfile{core, b, b, b, b, b, b, b, timed, probeBudgetTrait{}, execObserveTrait{core, b, p == ProfileExecV2}, execHostFSTrait{}}
 	case ProfileSSH:
-		return sshProfile{core, b, b, b, timed}
+		return sshProfile{core, b, b, b, b, b, b, timed, metaIdentityTrait{b}}
 	case ProfileT3Bridge:
 		return t3bridgeProfile{core, b, b, b, b, b, b, timed, turnInterruptTrait{TurnInterruptProtocol}}
 	}
@@ -226,7 +226,7 @@ var profileCapabilities = map[Profile]ProviderCapabilities{
 	ProfileACP:      {CanReportActivity: true},
 	ProfileHerdr:    {CanReportActivity: true, CanStream: true, CanAttachTTY: true, NeedsClaimBackstop: true},
 	ProfileK8s:      {CanReportActivity: true},
-	ProfileSSH:      {CanReportActivity: true, CanAttachTTY: true},
+	ProfileSSH:      {CanReportAttachment: true, CanReportActivity: true, CanAttachTTY: true},
 	ProfileT3Bridge: {CanReportActivity: true},
 	ProfileExecV2:   {CanReportAttachment: true},
 }
@@ -345,9 +345,13 @@ type (
 	sshProfile struct {
 		Provider
 		AttachmentObserverWithError
+		FreshLivenessObserver
+		ListingAttestation
 		LivenessObserverWithError
 		RelaunchProvider
+		SessionObjectKiller
 		sleepTrait
+		metaIdentityTrait
 	}
 	t3bridgeProfile struct {
 		Provider
@@ -447,6 +451,17 @@ func (t execObserveTrait) ObserveIdentity(name string) (map[string]string, error
 	if !t.ready {
 		return nil, ErrRuntimeUnavailable
 	}
+	return metaIdentityTrait{t.b}.ObserveIdentity(name)
+}
+
+// metaIdentityTrait is a backend's [IdentityObserver] read as exec's and
+// ssh's answer it: the backend's GetMeta of the identity keys, for a name its
+// liveness read shows present, a corpse included.
+type metaIdentityTrait struct{ b ProfileBackend }
+
+func (metaIdentityTrait) IdentityObservable() bool { return true }
+
+func (t metaIdentityTrait) ObserveIdentity(name string) (map[string]string, error) {
 	lv, err := t.b.ObserveLivenessWithError(name, nil)
 	if err != nil {
 		return nil, errors.Join(ErrRuntimeUnavailable, err)

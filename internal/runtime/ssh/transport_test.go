@@ -283,15 +283,20 @@ func TestSeamBacked_ForwardsTransportFailures(t *testing.T) {
 	}
 }
 
-// A human attaches to an ssh session with ssh -t, and the box does not report
-// it. The production composition must say so: implementing the error-bearing
-// liveness probe makes the destructive-action fence read a leaf with no
-// terminal as one nobody can be watching, and skip its quiet window.
+// A human attaches to an ssh session with ssh -t, and the box reports it
+// (#{session_attached}, read by IsAttachedWithError, which an unreachable box
+// holds). The production composition must say both: a terminal that reports
+// its attachment keeps the destructive-action fence a reporter, so it holds
+// on an attached session, never reading a leaf with a terminal as one with
+// none.
 func TestSeamBacked_ReportsAnAttachableTerminal(t *testing.T) {
 	raw := providerWith(&fakeRunner{})
 	got, want := newSeamBacked(raw).Capabilities(), raw.Capabilities()
-	if got != want || !got.CanAttachTTY || got.CanReportAttachment {
-		t.Errorf("seam-backed ssh Capabilities = %+v, want the raw provider's %+v: a terminal (CanAttachTTY) whose attachment is not reported", got, want)
+	if got != want || !got.CanAttachTTY || !got.CanReportAttachment {
+		t.Errorf("seam-backed ssh Capabilities = %+v, want the raw provider's %+v: a terminal (CanAttachTTY) that reports its attachment", got, want)
+	}
+	if _, ok := newSeamBacked(raw).(runtime.AttachmentObserverWithError); !ok {
+		t.Error("seam-backed ssh reports attachment without the error-bearing attach probe")
 	}
 }
 
@@ -337,24 +342,24 @@ func TestProvider_IsAttachedWithError(t *testing.T) {
 }
 
 func TestProvider_ObserveLivenessWithError(t *testing.T) {
-	table := processTable("100", "100 1 zsh", "101 100 claude")
+	table := processTable("agent 100", "100 1 zsh", "101 100 claude")
 	for _, tc := range []struct {
-		name    string
-		hasCode int
-		names   []string
-		want    runtime.Liveness
+		name  string
+		out   string
+		names []string
+		want  runtime.Liveness
 	}{
-		{"running, agent alive", 0, []string{"claude"}, runtime.Liveness{Running: true, Alive: true}},
-		{"running, agent gone", 0, []string{"codex"}, runtime.Liveness{Running: true}},
-		{"running, no names", 0, nil, runtime.Liveness{Running: true, Alive: true}},
-		{"session missing", 1, []string{"claude"}, runtime.Liveness{}},
+		{"running, agent alive", "agent 100 0 $3 900\n" + panesMark + "\n" + table, []string{"claude"}, runtime.Liveness{Running: true, Alive: true, ObjectID: "$3", ObjectCreated: "900", PanePID: "100"}},
+		{"running, agent gone", "agent 100 0 $3 900\n" + panesMark + "\n" + table, []string{"codex"}, runtime.Liveness{Running: true, ObjectID: "$3", ObjectCreated: "900", PanePID: "100"}},
+		{"running, no names", "agent 100 0 $3 900", nil, runtime.Liveness{Running: true, Alive: true, ObjectID: "$3", ObjectCreated: "900", PanePID: "100"}},
+		{"session missing", absentMark, []string{"claude"}, runtime.Liveness{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeRunner{respond: func(argv []string) ([]byte, int, error) {
-				if isTmux("has-session")(argv) {
-					return nil, tc.hasCode, nil
+				if isBoxScript("list-panes")(argv) {
+					return []byte(tc.out + "\n"), 0, nil
 				}
-				return []byte(table), 0, nil
+				return nil, 1, nil
 			}}
 			got, err := providerWith(f).ObserveLivenessWithError("s", tc.names)
 			if err != nil {

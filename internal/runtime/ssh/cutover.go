@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"context"
+	"time"
 
 	"github.com/gastownhall/gascity/internal/runtime"
 )
@@ -25,6 +26,10 @@ var (
 	_ runtime.RelaunchProvider            = (*seamBackedProvider)(nil)
 	_ runtime.AttachmentObserverWithError = (*seamBackedProvider)(nil)
 	_ runtime.LivenessObserverWithError   = (*seamBackedProvider)(nil)
+	_ runtime.FreshLivenessObserver       = (*seamBackedProvider)(nil)
+	_ runtime.IdentityObserver            = (*seamBackedProvider)(nil)
+	_ runtime.SessionObjectKiller         = (*seamBackedProvider)(nil)
+	_ runtime.ListingAttestation          = (*seamBackedProvider)(nil)
 )
 
 // NewSeamBacked constructs an ssh provider for ep served through the seams.
@@ -75,4 +80,39 @@ func (s *seamBackedProvider) ObserveLivenessWithError(name string, processNames 
 // empty pane.
 func (s *seamBackedProvider) Peek(name string, lines int) (string, error) {
 	return s.raw.Peek(name, lines)
+}
+
+// ObserveLivenessSince passes through to the underlying provider's fresh read
+// (PAR-SSH), which reports the session's tmux object for an exact kill.
+func (s *seamBackedProvider) ObserveLivenessSince(name string, processNames []string, since time.Time) (runtime.Liveness, error) {
+	return s.raw.ObserveLivenessSince(name, processNames, since)
+}
+
+// IdentityObservable passes through to the underlying provider. Safe on a nil
+// provider.
+func (s *seamBackedProvider) IdentityObservable() bool {
+	return s != nil && s.raw.IdentityObservable()
+}
+
+// ObserveIdentity passes through to the underlying provider's identity read.
+func (s *seamBackedProvider) ObserveIdentity(name string) (map[string]string, error) {
+	return s.raw.ObserveIdentity(name)
+}
+
+// KillCorpseObject passes through to the underlying provider's exact-object
+// kill on the box's tmux.
+func (s *seamBackedProvider) KillCorpseObject(name, objectID, created string) (runtime.SessionObjectKillResult, error) {
+	return s.raw.KillCorpseObject(name, objectID, created)
+}
+
+// KillZombieObject passes through to the underlying provider's exact-object
+// kill on the box's tmux.
+func (s *seamBackedProvider) KillZombieObject(name, objectID, created, panePID string) (runtime.SessionObjectKillResult, error) {
+	return s.raw.KillZombieObject(name, objectID, created, panePID)
+}
+
+// ListRunningComplete passes through to the underlying provider; the seams'
+// ListRunning is the underlying provider's. Safe on a nil provider.
+func (s *seamBackedProvider) ListRunningComplete() bool {
+	return s != nil && s.raw.ListRunningComplete()
 }

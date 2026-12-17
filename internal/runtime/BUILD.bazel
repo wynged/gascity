@@ -70,6 +70,7 @@ go_library(
         "tmux_agent_pane.go",
         "tmux_fence.go",
         "tmux_literal.go",
+        "tmux_session_object.go",
         "turn_events.go",
         "turn_events_merge.go",
         "turn_fence.go",

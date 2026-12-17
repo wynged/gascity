@@ -130,9 +130,12 @@ func v2SessionRuntimeRawName(cfg *config.City, lookupEnv func(string) (string, b
 // refused with the handshake's error or the capabilities it lacks as the
 // Fix. raw is the name untrimmed: the registry builds the provider from
 // it, so an exec runtime whose raw name differs (surrounding whitespace)
-// would run a script the probe never read, and is refused.
+// would run a script the probe never read, and is refused. An ssh runtime
+// (`ssh:<endpoint>`) is admitted (PAR-SSH), and so is hybrid whose remote
+// leg is one: its local leg is tmux, and v2 reads each session on the leg
+// its name routes to.
 func v2SessionRuntimeRefusal(cfg *config.City, cityPath string, reg *registry.Registry, raw, name string) (latchRefusal, bool) {
-	if v2SessionRuntimesAdmitted[name] || !reg.Resolves(name) {
+	if v2SessionRuntimesAdmitted[name] || !reg.Resolves(name) || v2SSHRuntimeAdmitted(cfg, name) {
 		return latchRefusal{}, false
 	}
 	if script, ok := execRuntimeScript(cfg, name); ok {
@@ -161,23 +164,33 @@ func v2SessionRuntimeRefusal(cfg *config.City, cityPath string, reg *registry.Re
 		parityPR = "PAR-T3"
 	case strings.HasPrefix(name, "exec:") && isLegacyT3BridgeExecScript(strings.TrimPrefix(name, "exec:")):
 		feature, parityPR = "the t3bridge session runtime", "PAR-T3"
-	case strings.HasPrefix(name, "ssh:"):
-		feature, parityPR = "the ssh session runtime", "PAR-SSH"
 	default:
 		feature = "unsupported session runtime"
 	}
 	return latchRefusal{Feature: feature, Config: fmt.Sprintf("[session] provider = %q", name), ParityPR: parityPR}, true
 }
 
+// v2SSHRuntimeAdmitted reports a session provider v2 runs on through the
+// ssh provider (PAR-SSH): `ssh:<endpoint>`, or hybrid whose remote leg is
+// one. The ssh provider reads liveness fresh with the session's tmux object,
+// attests its listing, reads identity, reports attachment and kills exact
+// session objects, all on the box's own answer; a box that cannot answer is
+// unknown to each, never gone (internal/runtime/ssh/session_object.go).
+func v2SSHRuntimeAdmitted(cfg *config.City, name string) bool {
+	if name == "hybrid" {
+		name = cfg.Session.EffectiveRemoteProvider()
+	}
+	return strings.HasPrefix(name, "ssh:")
+}
+
 // v2HybridRemoteParityPR maps a hybrid city's configured remote backend
 // (default "k8s") to the parity PR that gates v2 support for that remote leg,
-// or "" when no parity slice covers it.
+// or "" when no parity slice covers it. An ssh remote leg is admitted
+// (v2SSHRuntimeAdmitted).
 func v2HybridRemoteParityPR(remote string) string {
 	switch {
 	case remote == "k8s":
 		return "PAR-K8S"
-	case strings.HasPrefix(remote, "ssh:"):
-		return "PAR-SSH"
 	case remote == "herdr":
 		return "PAR-HERDR"
 	case remote == "t3bridge",
