@@ -16,8 +16,10 @@ package main
 // infrastructure class refuses, naming the controller's city, before any
 // binding is resolved, opened or created; genesis is unreachable. Work ids
 // still resolve to the work store. This is the degraded mode the owner chose
-// for --force=remote-runtime (decision O1): loud refusals until worker-site
-// transport (CN-2) or an HTTP-served binding exists, never split brain.
+// for --force=remote-runtime (decision O1): loud refusals, never split brain.
+// The HTTP-served binding is the worker API (worker_transport.go): a box
+// session carrying GC_WORKER_API sends its session-scoped infrastructure
+// commands to the controller instead of refusing them.
 //
 // The worker-site plane (.gc/control-plane.toml) is deliberately not reused:
 // it disables controller and runtime dials wholesale, which pods depend on.
@@ -138,8 +140,8 @@ func (e errRemoteStageInfra) Error() string {
 	if city == "" {
 		city = e.stage.ControllerPath
 	}
-	return fmt.Sprintf("this directory is a remote stage of city %s (%s); its infrastructure classes (mail, nudges, sessions, orders, workflows) are served by %s's controller and are refused here until worker-site transport (CN-2) exists. Work-class commands still run. Run infrastructure commands on the controller host",
-		city, e.stage.ControllerPath, city)
+	return fmt.Sprintf("this directory is a remote stage of city %s (%s); its infrastructure classes (mail, nudges, sessions, orders, workflows) are served by %s's controller and are refused here. A box session reaches gc mail send, gc runtime drain-ack, gc runtime request-restart and gc hook --claim's session operations over the worker API: set [session.ssh] api_port, run the supervisor's worker listener ([supervisor] worker_port) and forward it with ssh -R, and the session's environment carries %s and %s. Work-class commands still run. Run other infrastructure commands on the controller host",
+		city, e.stage.ControllerPath, city, workerAPIEnv, workerTokenEnv)
 }
 
 // remoteStageStorageRefusal refuses the infrastructure classes of a remote

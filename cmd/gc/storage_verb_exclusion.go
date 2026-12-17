@@ -139,7 +139,7 @@ func parseStorageForce(values []string) (storageForce, error) {
 // addStorageForceFlag registers --force on a writing verb.
 func addStorageForceFlag(cmd *cobra.Command, dst *[]string) {
 	cmd.Flags().StringArrayVar(dst, storageForceFlag, nil,
-		"attest a named hazard (repeatable): "+storageHazardRemoteRuntime+" (remote sessions refuse infrastructure-class commands until worker-site transport exists, and no remote host writes them to the work store) or "+storageHazardSharedStore+":<identity> (this city is the single writer of a work store other registered cities also use). A bare --force refuses")
+		"attest a named hazard (repeatable): "+storageHazardRemoteRuntime+" (remote sessions refuse infrastructure-class commands they cannot reach over the worker API, and no remote host writes them to the work store; not needed for an ssh runtime whose [session.ssh] api_port and the supervisor's worker listener serve them) or "+storageHazardSharedStore+":<identity> (this city is the single writer of a work store other registered cities also use). A bare --force refuses")
 	cmd.Flags().Lookup(storageForceFlag).NoOptDefVal = storageForceBare
 }
 
@@ -229,8 +229,9 @@ func storageVerbCityRegistered(cityPath string) (bool, error) {
 // storageVerbSessionRefusal lists the city's sessions. running is every
 // session the runtime lists, sorted; a writing verb refuses while any runs.
 // err is what stopping the city does not lift: an inventory that cannot prove
-// no session runs and, for a verb that splits, a remote runtime, each unless
-// --force=remote-runtime attests it.
+// no session runs and, for a verb that splits, a remote runtime whose
+// sessions the worker API does not serve (remoteSessionsServedByWorkerAPI),
+// each unless --force=remote-runtime attests it.
 func storageVerbSessionRefusal(request storageOperatorRequest, scope storageVerbScope) ([]string, error) {
 	names, complete, err := storageVerbSessionInventory(request.Cfg, request.CityPath)
 	sort.Strings(names)
@@ -242,8 +243,8 @@ func storageVerbSessionRefusal(request storageOperatorRequest, scope storageVerb
 		return names, fmt.Errorf("the session runtime could not list every session of this city, so it cannot prove none is running. Resolve it, or attest --%s=%s if they run where this host cannot list them", storageForceFlag, storageHazardRemoteRuntime)
 	}
 	if scope.Splits && !attested {
-		if name, remote := cityRunsRemoteSessions(request.Cfg, request.CityPath); remote {
-			return names, fmt.Errorf("this city runs sessions on a remote runtime ([session] provider %q). After the split those sessions refuse infrastructure-class commands (mail, nudges, session lookups) until worker-site transport (CN-2) exists, and an older gc on a remote host could still write infrastructure beads to the work store. Attest that with --%s=%s, or stay unsplit", name, storageForceFlag, storageHazardRemoteRuntime)
+		if name, remote := cityRunsRemoteSessions(request.Cfg, request.CityPath); remote && !remoteSessionsServedByWorkerAPI(request.Cfg, name) {
+			return names, fmt.Errorf("this city runs sessions on a remote runtime ([session] provider %q). After the split those sessions refuse infrastructure-class commands (mail, nudges, session lookups) unless they reach the controller over worker-site transport (CN-2), and an older gc on a remote host could still write infrastructure beads to the work store. Configuring that transport lifts this refusal: %s. Otherwise attest that with --%s=%s, or stay unsplit", name, workerAPITransportHint, storageForceFlag, storageHazardRemoteRuntime)
 		}
 	}
 	return names, nil

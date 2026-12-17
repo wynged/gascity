@@ -102,7 +102,8 @@ because the city may have run since.
 
 It takes the same attestations as the commands it runs:
 `--force=remote-runtime` for a city whose sessions run on remote hosts (they
-refuse mail, nudges and session lookups until worker-site transport exists),
+refuse mail, nudges and session lookups they cannot reach over the worker API;
+see below),
 and `--force=shared-store:<identity>` for a work or rig store another
 registered city uses, with that city stopped by `gc supervisor stop --wait`.
 A bare `--force` refuses.
@@ -195,7 +196,7 @@ The checks that most often stop a real cutover, and what each wants from you:
 | Block | What it means | What to do |
 | --- | --- | --- |
 | `remote stage` | This directory is a remote stage of another city (a K8S pod or an SSH host). Its infrastructure classes are served by that city's controller host. | Run the migration on the controller host's city. |
-| `runtime` | The city runs its sessions on a remote runtime (`k8s`, `hybrid`, `ssh:`, `exec:`), or this host cannot list every session, so the migration cannot prove none is running. | Fix the listing, or accept that remote sessions refuse infrastructure-class commands (mail, nudges, session lookups) until worker-site transport exists, and attest it with `--force=remote-runtime`. |
+| `runtime` | The city runs its sessions on a remote runtime (`k8s`, `hybrid`, `ssh:`, `exec:`), or this host cannot list every session, so the migration cannot prove none is running. | Fix the listing; serve an `ssh:` runtime's sessions over the worker API (`[session.ssh] api_port` and the supervisor's worker listener), which lifts the remote-runtime refusal; or accept that remote sessions refuse infrastructure-class commands (mail, nudges, session lookups) and attest it with `--force=remote-runtime`. |
 | `shared store` | Another registered city uses this city's work store. Under `--force=shared-store:<identity>` it still blocks on rows that name another city's scope, and on an attestation that finds no registered city on the store. | If this city is the only writer of what it migrates, attest the identity the block prints. Move rows that name another city's scope first: no attestation covers them. Register an unregistered co-tenant again (`gc register <path>`). |
 | `rig scopes` | A rig's graph rows have a shape the rig import cannot move without a cross-store edge (an open `tracks`/`parent-child` edge between a graph row and rig work, open work blocked by an open graph row), or a rig store cannot be read. | Do what the named fix says (close the workflow or convoy, finish the work, or remove the edge), or restore access to the rig. Rig history, closed or suspended, no longer blocks: each rig is a `[note]` with what its import would move. |
 | `served binding` | This city already served its infrastructure classes from a different binding. | Verify or recover that binding first. Removing the note is your attestation that you have. |
@@ -326,8 +327,15 @@ repeatable, and a bare `--force` refuses:
 
 - **`--force=remote-runtime`**: the city runs sessions on a remote runtime, or
   this host cannot list every session. After the split those sessions refuse
-  infrastructure-class commands until worker-site transport exists, and you
-  attest that no remote host writes infrastructure beads to the work store.
+  infrastructure-class commands, and you attest that no remote host writes
+  infrastructure beads to the work store. An `ssh:` runtime (or `hybrid` with
+  an `ssh:` remote leg) needs no attestation when the city sets
+  `[session.ssh] api_port` and the supervisor runs its worker listener
+  (`[supervisor] worker_port`, default 8373): its box sessions then send
+  `gc mail send`, `gc runtime drain-ack`, `gc runtime request-restart` and
+  `gc hook --claim`'s session operations to the controller over the worker
+  API, forwarded with `ssh -N -R 127.0.0.1:<api_port>:127.0.0.1:8373`. Other
+  infrastructure-class commands still refuse on the box.
 - **`--force=shared-store:<identity>`**: another registered city uses this
   city's work store, and this city is the only writer of what the migration
   moves. The refusal prints the identity. Every other city on the store must be

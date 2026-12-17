@@ -2157,6 +2157,11 @@ func cmdMailSend(args []string, notify bool, all bool, from string, to string, s
 // [mail.DedupSender] capability so a repeating notifier keeps at most one live
 // copy; an empty dedupKey sends unconditionally.
 func cmdMailSendJSON(args []string, notify bool, all bool, from string, to string, subject string, message string, dedupKey string, jsonOut bool, stdout, stderr io.Writer) int {
+	// A box session of a remote stage sends through the controller's worker
+	// API, the remote stage's own store being refused (worker_transport.go).
+	if bw, ok := boxWorkerForCommand(); ok {
+		return cmdMailSendOverWorker(bw, args, notify, all, from, to, subject, message, dedupKey, jsonOut, stdout, stderr)
+	}
 	mp, code := openCityMailProvider(stderr, "gc mail send")
 	if mp == nil {
 		return code
@@ -2249,30 +2254,9 @@ func cmdMailSendJSON(args []string, notify bool, all bool, from string, to strin
 		nf = newMailNudgeFunc(sender)
 	}
 
-	// When --to is set, prepend it to args so doMailSend sees [to, body].
-	if to != "" && !all {
-		args = append([]string{to}, args...)
-	}
-
-	// When -s/-m flags provide subject/body, use them.
-	if subject != "" || message != "" {
-		if all {
-			allBody := message
-			if allBody == "" && len(args) > 0 {
-				allBody = args[0]
-			}
-			args = []string{subject, allBody}
-		} else {
-			if len(args) < 1 {
-				fmt.Fprintln(stderr, "gc mail send: missing recipient") //nolint:errcheck // best-effort stderr
-				return 1
-			}
-			body := message
-			if body == "" && len(args) > 1 {
-				body = strings.Join(args[1:], " ")
-			}
-			args = []string{args[0], subject, body}
-		}
+	args, ok := mailSendArgs(args, all, to, subject, message, stderr)
+	if !ok {
+		return 1
 	}
 	if !all && len(args) > 0 && store != nil {
 		canonicalTo, err := resolveMailRecipientIdentityCached(cityPath, cfg, sessStore, args[0], idCache)
@@ -2295,6 +2279,54 @@ func cmdMailSendJSON(args []string, notify bool, all bool, from string, to strin
 	return doMailSendJSON(mp, rec, validRecipients, sender, args, nf, dedupKey, jsonOut, stdout, stderr)
 }
 
+// mailSendArgs folds --to and -s/-m into the positional form doMailSendJSON
+// and doMailSendAllJSON read: [to, body] or [to, subject, body], and for
+// --all [body] or [subject, body]. ok is false, with the reason on stderr,
+// when -s/-m name no recipient.
+func mailSendArgs(args []string, all bool, to, subject, message string, stderr io.Writer) ([]string, bool) {
+	// When --to is set, prepend it to args so doMailSend sees [to, body].
+	if to != "" && !all {
+		args = append([]string{to}, args...)
+	}
+
+	// When -s/-m flags provide subject/body, use them.
+	if subject != "" || message != "" {
+		if all {
+			allBody := message
+			if allBody == "" && len(args) > 0 {
+				allBody = args[0]
+			}
+			args = []string{subject, allBody}
+		} else {
+			if len(args) < 1 {
+				fmt.Fprintln(stderr, "gc mail send: missing recipient") //nolint:errcheck // best-effort stderr
+				return nil, false
+			}
+			body := message
+			if body == "" && len(args) > 1 {
+				body = strings.Join(args[1:], " ")
+			}
+			args = []string{args[0], subject, body}
+		}
+	}
+	return args, true
+}
+
+// mailSender is the part of a mail provider gc mail send uses: Send, and
+// optionally mail.DedupSender.
+type mailSender interface {
+	Send(from, to, subject, body string) (mail.Message, error)
+}
+
+// recipientResolvingSender is a mailSender that resolves the recipient it is
+// handed itself (the worker API resolves it on the controller), so the
+// message it returns names the canonical recipient the local path resolves
+// before sending.
+type recipientResolvingSender interface {
+	mailSender
+	resolvesRecipient()
+}
+
 // doMailSend creates a message addressed to a recipient. args is [to, subject, body]
 // or [to, body] (subject="" if no -s flag). When nudgeFn is non-nil, the
 // recipient is nudged after message creation (skipped for "human").
@@ -2306,7 +2338,7 @@ func doMailSend(mp mail.Provider, rec events.Recorder, validRecipients map[strin
 // A non-empty dedupKey routes through the provider's [mail.DedupSender]
 // capability; providers without it fall back to a plain send (fail-open, since
 // a duplicate notification beats a silently dropped one).
-func doMailSendJSON(mp mail.Provider, rec events.Recorder, validRecipients map[string]bool, sender string, args []string, nudgeFn nudgeFunc, dedupKey string, jsonOut bool, stdout, stderr io.Writer) int {
+func doMailSendJSON(mp mailSender, rec events.Recorder, validRecipients map[string]bool, sender string, args []string, nudgeFn nudgeFunc, dedupKey string, jsonOut bool, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
 		fmt.Fprintln(stderr, "gc mail send: usage: gc mail send <to> <body>  OR  gc mail send <to> -s <subject> [-m <body>]") //nolint:errcheck // best-effort stderr
 		return 1
@@ -2347,6 +2379,9 @@ func doMailSendJSON(mp mail.Provider, rec events.Recorder, validRecipients map[s
 	if err != nil {
 		fmt.Fprintf(stderr, "gc mail send: %v\n", err) //nolint:errcheck // best-effort stderr
 		return 1
+	}
+	if _, resolving := mp.(recipientResolvingSender); resolving && strings.TrimSpace(m.To) != "" {
+		to = m.To
 	}
 	if suppressed {
 		// Nothing was created: no mail.sent event, no nudge — the point of

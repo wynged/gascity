@@ -906,6 +906,11 @@ func cmdRuntimeDrainAck(args []string, jsonOutput, operator bool, stdout, stderr
 		fmt.Fprintln(stderr, "gc runtime drain-ack: --operator requires a session alias or ID") //nolint:errcheck // best-effort stderr
 		return 1
 	}
+	// A box session of a remote stage acks through the controller's worker
+	// API (worker_transport.go).
+	if bw, ok := boxWorkerForCommand(); ok {
+		return runtimeDrainAckOverWorker(bw, args, jsonOutput, operator, stdout, stderr)
+	}
 	// The current session's target is name-only (empty sessionID): the
 	// env-derived GC_SESSION_ID can be stale.
 	var target sessionRuntimeTarget
@@ -1092,6 +1097,11 @@ It emits a session.draining event once the request is recorded.`,
 // (SG-3), as a restart{fresh} op under the op key key (empty mints one; OJ-6).
 func cmdRuntimeRequestRestart(key string, stdout, stderr io.Writer) int {
 	const verb = "gc runtime request-restart"
+	// A box session of a remote stage records its request through the
+	// controller's worker API (worker_transport.go).
+	if bw, ok := boxWorkerForCommand(); ok {
+		return runtimeRequestRestartOverWorker(bw, key, stdout, stderr)
+	}
 	current, err := currentSessionRuntimeTarget()
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", verb, err) //nolint:errcheck // best-effort stderr
@@ -1469,6 +1479,17 @@ func finishRuntimeDrainAckWith(site drainAckSite, dops drainOps, cityPath, targe
 			fmt.Fprintf(stderr, "gc runtime drain-ack: warning: poke failed: %v\n", err) //nolint:errcheck // best-effort stderr
 		}
 	}
+	line := "Drain acknowledged. Controller poked for immediate stop."
+	if workerSite {
+		line = "Drain acknowledged. The remote controller stops this session at its next reconcile."
+	}
+	return writeDrainAckResult(jsonOutput, sn, targetName, line, stdout, stderr)
+}
+
+// writeDrainAckResult reports an acknowledged drain: the JSON line, or line
+// as text. A box session's ack over the worker API reports through it too,
+// with the line the controller's run printed.
+func writeDrainAckResult(jsonOutput bool, sn, targetName, line string, stdout, stderr io.Writer) int {
 	if jsonOutput {
 		if err := writeCLIJSONLine(stdout, runtimeActionJSON{
 			SchemaVersion: "1",
@@ -1484,11 +1505,7 @@ func finishRuntimeDrainAckWith(site drainAckSite, dops drainOps, cityPath, targe
 		}
 		return 0
 	}
-	if workerSite {
-		fmt.Fprintln(stdout, "Drain acknowledged. The remote controller stops this session at its next reconcile.") //nolint:errcheck // best-effort stdout
-		return 0
-	}
-	fmt.Fprintln(stdout, "Drain acknowledged. Controller poked for immediate stop.") //nolint:errcheck // best-effort stdout
+	fmt.Fprintln(stdout, line) //nolint:errcheck // best-effort stdout
 	return 0
 }
 
@@ -1577,8 +1594,16 @@ func drainAckCityMode(cityPath string) (*config.City, bool) {
 // with neither. The running controller wins because the mode is
 // boot-latched: a config edit that resolves the other way only takes effect
 // at restart, and until then the drain marks, acks and wake verdicts must be
-// the ones the running reconciler reads.
+// the ones the running reconciler reads. A box session with the worker API
+// (boxWorkerTransport) reads the mode the controller reports there.
 func cityRunsV2(cityPath string, cfg *config.City) bool {
+	// A box session asks the controller over the worker API, never its own
+	// copy of city.toml; a mode it cannot read is legacy, and the worker
+	// operation it guards reports the fault itself.
+	if bw, ok := boxWorkerTransport(cityPath); ok {
+		runsV2, err := bw.runsV2()
+		return err == nil && runsV2
+	}
 	if mode, ok := controllerLatchedReconcilerMode(cityPath, cfg); ok {
 		return mode == reconcilerV2
 	}

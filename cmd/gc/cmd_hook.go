@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gastownhall/gascity/internal/agentutil"
+	"github.com/gastownhall/gascity/internal/api"
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
@@ -758,7 +759,16 @@ func fenceHookClaimSession(city *hookCity, sessionID string, opts hookCommandOpt
 	if instanceToken == "" {
 		return 0, false, nil
 	}
-	verdict, reason, info := classifyHookClaimSessionVia(city.sessionFront, sessionID, instanceToken)
+	var (
+		verdict hookClaimSessionVerdict
+		reason  string
+		info    *session.Info
+	)
+	if bw := city.boxWorker(); bw != nil {
+		verdict, reason = classifyHookClaimSessionOverWorker(bw, sessionID)
+	} else {
+		verdict, reason, info = classifyHookClaimSessionVia(city.sessionFront, sessionID, instanceToken)
+	}
 	switch verdict {
 	case hookClaimSessionStale:
 		fmt.Fprintf(stderr, "gc hook --claim: refusing stale session %s: %s\n", sessionID, reason) //nolint:errcheck
@@ -772,6 +782,27 @@ func fenceHookClaimSession(city *hookCity, sessionID string, opts hookCommandOpt
 	default:
 		return 0, false, info
 	}
+}
+
+// classifyHookClaimSessionOverWorker is the session fence of a box session
+// with the worker API, whose own row it cannot read: the worker listener
+// admits the session's bearer only while the row it names is open and at the
+// bearer's generation, so a bearer it refuses is a stale incarnation, as is a
+// GC_SESSION_ID that is not the bearer's session. A listener that cannot be
+// reached or answers otherwise is the store-unavailable verdict (fail open).
+// It returns no session Info: the claim's pool-seat checks read none, as on a
+// fail-open local fence.
+func classifyHookClaimSessionOverWorker(bw *boxWorker, sessionID string) (hookClaimSessionVerdict, string) {
+	self, err := bw.Self()
+	switch {
+	case api.IsWorkerError(err, api.WorkerUnauthorized):
+		return hookClaimSessionStale, err.Error()
+	case err != nil:
+		return hookClaimSessionStoreUnavailable, err.Error()
+	case strings.TrimSpace(sessionID) != self.SessionID:
+		return hookClaimSessionStale, fmt.Sprintf("GC_SESSION_ID %s is not the session the worker bearer names (%s)", sessionID, self.SessionID)
+	}
+	return hookClaimSessionEligible, ""
 }
 
 // classifyHookClaimSession loads the session bead named by sessionID and reports
