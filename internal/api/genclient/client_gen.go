@@ -12451,7 +12451,7 @@ type WorkerMailSendInputBody struct {
 	// Rig Rig name.
 	Rig *string `json:"rig,omitempty"`
 
-	// Subject Message subject.
+	// Subject Message subject; empty sends a message with no subject line, as gc mail send <to> <body> does.
 	Subject string `json:"subject"`
 
 	// To Recipient name.

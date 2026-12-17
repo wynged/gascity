@@ -87,6 +87,13 @@ drain-ack and restart request run the controller's own code through the
 copy of it here. A new worker route keeps all of this: worker listener only,
 bearer first, the bearer's row only.
 
+The CLI reaches these routes only through `WorkerClient` (`client_worker.go`),
+and only from a box session of a remote stage that carries `GC_WORKER_API`
+(cmd/gc `worker_transport.go`): `gc mail send`, `gc runtime drain-ack`, `gc
+runtime request-restart` and `gc hook --claim`'s session-row read and stamp.
+Each prints through its local path's output code, and a `WorkerError` is the
+answer: it never falls back to a store on the box.
+
 ## Dashboard and API-schema gates
 
 - `make dashboard-check` passes for any change touching `internal/api/`,

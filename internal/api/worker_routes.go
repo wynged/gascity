@@ -110,7 +110,7 @@ type WorkerMailSendInput struct {
 	Body           struct {
 		Rig     string `json:"rig,omitempty" doc:"Rig name."`
 		To      string `json:"to" doc:"Recipient name." minLength:"1"`
-		Subject string `json:"subject" doc:"Message subject." minLength:"1"`
+		Subject string `json:"subject" doc:"Message subject; empty sends a message with no subject line, as gc mail send <to> <body> does."`
 		Body    string `json:"body,omitempty" doc:"Message body."`
 	}
 }

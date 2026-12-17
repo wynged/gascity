@@ -32583,8 +32583,7 @@
             "type": "string"
           },
           "subject": {
-            "description": "Message subject.",
-            "minLength": 1,
+            "description": "Message subject; empty sends a message with no subject line, as gc mail send \u003cto\u003e \u003cbody\u003e does.",
             "type": "string"
           },
           "to": {
