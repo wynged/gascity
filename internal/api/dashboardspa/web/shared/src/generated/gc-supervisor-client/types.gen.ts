@@ -12453,6 +12453,73 @@ export type WorkReadyBody = {
     items: Array<ReadyBead> | null;
 };
 
+export type WorkerClaimStampInputBody = {
+    /**
+     * The work bead the session now runs; empty clears the stamp.
+     */
+    bead_id: string;
+};
+
+export type WorkerClaimStampOutputBody = {
+    /**
+     * The claim the row now records; empty when cleared.
+     */
+    bead_id: string;
+    /**
+     * False when the row already recorded this claim and nothing was written.
+     */
+    changed: boolean;
+    /**
+     * The session whose row was stamped.
+     */
+    session_id: string;
+};
+
+export type WorkerInstanceTokenInputBody = {
+    /**
+     * The caller's GC_INSTANCE_TOKEN. The operation runs only while the session row records it.
+     */
+    instance_token: string;
+};
+
+export type WorkerMailSendInputBody = {
+    /**
+     * Message body.
+     */
+    body?: string;
+    /**
+     * Rig name.
+     */
+    rig?: string;
+    /**
+     * Message subject; empty sends a message with no subject line, as gc mail send <to> <body> does.
+     */
+    subject: string;
+    /**
+     * Recipient name.
+     */
+    to: string;
+};
+
+export type WorkerOpBody = {
+    /**
+     * The line the matching gc command prints.
+     */
+    message: string;
+    /**
+     * The session the operation acted on.
+     */
+    session_id: string;
+    /**
+     * acknowledged (drain-ack) or requested (request-restart).
+     */
+    status: string;
+    /**
+     * Warnings the operation reported; the operation still took effect.
+     */
+    warnings?: Array<string> | null;
+};
+
 export type WorkerOperationEventPayload = {
     /**
      * Qualified agent identity (best-effort, absent if the session has no agent_name metadata or alias).
@@ -12520,6 +12587,33 @@ export type WorkerOperationEventPayload = {
      * True when tokens were observed but no price resolved (best-effort tri-state; absent = not evaluated).
      */
     unpriced?: boolean;
+};
+
+export type WorkerSelfBody = {
+    /**
+     * The row says draining: the read gc hook --claim's drain fence makes.
+     */
+    drain_pending: boolean;
+    /**
+     * The row's generation, which the bearer is bound to.
+     */
+    generation: number;
+    /**
+     * The session reconciler the city's controller latched.
+     */
+    reconciler_mode: 'v2' | 'legacy';
+    /**
+     * The session bead id the bearer names.
+     */
+    session_id: string;
+    /**
+     * The session's runtime session name.
+     */
+    session_name: string;
+    /**
+     * The session's agent template.
+     */
+    template: string;
 };
 
 export type WorkflowAttemptSummary = {
@@ -22420,6 +22514,318 @@ export type GetV0CityByCityNameWorkReadyResponses = {
 };
 
 export type GetV0CityByCityNameWorkReadyResponse = GetV0CityByCityNameWorkReadyResponses[keyof GetV0CityByCityNameWorkReadyResponses];
+
+export type WorkerClaimStampData = {
+    body: WorkerClaimStampInputBody;
+    headers: {
+        /**
+         * Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+         */
+        'X-GC-Request': string;
+        /**
+         * Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+         */
+        Authorization?: string;
+    };
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: never;
+    url: '/v0/city/{cityName}/worker/claim-stamp';
+};
+
+export type WorkerClaimStampErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
+};
+
+export type WorkerClaimStampError = WorkerClaimStampErrors[keyof WorkerClaimStampErrors];
+
+export type WorkerClaimStampResponses = {
+    /**
+     * OK
+     */
+    200: WorkerClaimStampOutputBody;
+};
+
+export type WorkerClaimStampResponse = WorkerClaimStampResponses[keyof WorkerClaimStampResponses];
+
+export type WorkerDrainAckData = {
+    body: WorkerInstanceTokenInputBody;
+    headers: {
+        /**
+         * Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+         */
+        'X-GC-Request': string;
+        /**
+         * Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+         */
+        Authorization?: string;
+    };
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: never;
+    url: '/v0/city/{cityName}/worker/drain-ack';
+};
+
+export type WorkerDrainAckErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
+};
+
+export type WorkerDrainAckError = WorkerDrainAckErrors[keyof WorkerDrainAckErrors];
+
+export type WorkerDrainAckResponses = {
+    /**
+     * OK
+     */
+    200: WorkerOpBody;
+};
+
+export type WorkerDrainAckResponse = WorkerDrainAckResponses[keyof WorkerDrainAckResponses];
+
+export type WorkerSendMailData = {
+    body: WorkerMailSendInputBody;
+    headers: {
+        /**
+         * Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+         */
+        'X-GC-Request': string;
+        /**
+         * Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+         */
+        Authorization?: string;
+        /**
+         * Idempotency key for safe retries, scoped to the caller's session.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: never;
+    url: '/v0/city/{cityName}/worker/mail';
+};
+
+export type WorkerSendMailErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
+};
+
+export type WorkerSendMailError = WorkerSendMailErrors[keyof WorkerSendMailErrors];
+
+export type WorkerSendMailResponses = {
+    /**
+     * OK
+     */
+    200: Message;
+};
+
+export type WorkerSendMailResponse = WorkerSendMailResponses[keyof WorkerSendMailResponses];
+
+export type WorkerRequestRestartData = {
+    body: WorkerInstanceTokenInputBody;
+    headers: {
+        /**
+         * Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+         */
+        'X-GC-Request': string;
+        /**
+         * Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+         */
+        Authorization?: string;
+    };
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: never;
+    url: '/v0/city/{cityName}/worker/request-restart';
+};
+
+export type WorkerRequestRestartErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Forbidden
+     */
+    403: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Conflict
+     */
+    409: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
+};
+
+export type WorkerRequestRestartError = WorkerRequestRestartErrors[keyof WorkerRequestRestartErrors];
+
+export type WorkerRequestRestartResponses = {
+    /**
+     * OK
+     */
+    200: WorkerOpBody;
+};
+
+export type WorkerRequestRestartResponse = WorkerRequestRestartResponses[keyof WorkerRequestRestartResponses];
+
+export type WorkerSelfData = {
+    body?: never;
+    headers?: {
+        /**
+         * Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+         */
+        Authorization?: string;
+    };
+    path: {
+        /**
+         * City name.
+         */
+        cityName: string;
+    };
+    query?: never;
+    url: '/v0/city/{cityName}/worker/self';
+};
+
+export type WorkerSelfErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ErrorModel;
+    /**
+     * Not Found
+     */
+    404: ErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: ErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorModel;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorModel;
+};
+
+export type WorkerSelfError = WorkerSelfErrors[keyof WorkerSelfErrors];
+
+export type WorkerSelfResponses = {
+    /**
+     * OK
+     */
+    200: WorkerSelfBody;
+};
+
+export type WorkerSelfResponse = WorkerSelfResponses[keyof WorkerSelfResponses];
 
 export type DeleteV0CityByCityNameWorkflowByWorkflowIdData = {
     body?: never;

@@ -4087,6 +4087,34 @@ export const zWorkReadyBody = z.object({
     items: z.array(zReadyBead).nullable()
 });
 
+export const zWorkerClaimStampInputBody = z.object({
+    bead_id: z.string()
+});
+
+export const zWorkerClaimStampOutputBody = z.object({
+    bead_id: z.string(),
+    changed: z.boolean(),
+    session_id: z.string()
+});
+
+export const zWorkerInstanceTokenInputBody = z.object({
+    instance_token: z.string().min(1)
+});
+
+export const zWorkerMailSendInputBody = z.object({
+    body: z.string().optional(),
+    rig: z.string().optional(),
+    subject: z.string(),
+    to: z.string().min(1)
+});
+
+export const zWorkerOpBody = z.object({
+    message: z.string(),
+    session_id: z.string(),
+    status: z.string(),
+    warnings: z.array(z.string()).nullish()
+});
+
 export const zWorkerOperationEventPayload = z.object({
     agent_name: z.string().optional(),
     bead_id: z.string().optional(),
@@ -4197,6 +4225,15 @@ export const zEventPayload = z.union([
     zWorkRateLimitedPayload,
     zWorkerOperationEventPayload
 ]);
+
+export const zWorkerSelfBody = z.object({
+    drain_pending: z.boolean(),
+    generation: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    reconciler_mode: z.enum(['v2', 'legacy']),
+    session_id: z.string(),
+    session_name: z.string(),
+    template: z.string()
+});
 
 export const zWorkflowAttemptSummary = z.object({
     active_attempt: z.coerce.bigint().min(BigInt('-9223372036854775808'), { error: 'Invalid value: Expected int64 to be >= -9223372036854775808' }).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -11987,6 +12024,84 @@ export const zGetV0CityByCityNameWorkReadyQuery = z.object({
  * OK
  */
 export const zGetV0CityByCityNameWorkReadyResponse = zWorkReadyBody;
+
+export const zWorkerClaimStampBody = zWorkerClaimStampInputBody;
+
+export const zWorkerClaimStampHeaders = z.object({
+    'X-GC-Request': z.string().min(1),
+    Authorization: z.string().optional()
+});
+
+export const zWorkerClaimStampPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+/**
+ * OK
+ */
+export const zWorkerClaimStampResponse = zWorkerClaimStampOutputBody;
+
+export const zWorkerDrainAckBody = zWorkerInstanceTokenInputBody;
+
+export const zWorkerDrainAckHeaders = z.object({
+    'X-GC-Request': z.string().min(1),
+    Authorization: z.string().optional()
+});
+
+export const zWorkerDrainAckPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+/**
+ * OK
+ */
+export const zWorkerDrainAckResponse = zWorkerOpBody;
+
+export const zWorkerSendMailBody = zWorkerMailSendInputBody;
+
+export const zWorkerSendMailHeaders = z.object({
+    'X-GC-Request': z.string().min(1),
+    Authorization: z.string().optional(),
+    'Idempotency-Key': z.string().optional()
+});
+
+export const zWorkerSendMailPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+/**
+ * OK
+ */
+export const zWorkerSendMailResponse = zMessage;
+
+export const zWorkerRequestRestartBody = zWorkerInstanceTokenInputBody;
+
+export const zWorkerRequestRestartHeaders = z.object({
+    'X-GC-Request': z.string().min(1),
+    Authorization: z.string().optional()
+});
+
+export const zWorkerRequestRestartPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+/**
+ * OK
+ */
+export const zWorkerRequestRestartResponse = zWorkerOpBody;
+
+export const zWorkerSelfHeaders = z.object({
+    Authorization: z.string().optional()
+});
+
+export const zWorkerSelfPath = z.object({
+    cityName: z.string().min(1).regex(/\S/)
+});
+
+/**
+ * OK
+ */
+export const zWorkerSelfResponse = zWorkerSelfBody;
 
 export const zDeleteV0CityByCityNameWorkflowByWorkflowIdHeaders = z.object({
     'X-GC-Request': z.string().min(1)
