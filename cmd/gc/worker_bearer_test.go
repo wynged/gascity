@@ -3,67 +3,27 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/gastownhall/gascity/internal/config"
-	"github.com/gastownhall/gascity/internal/connect"
+	"github.com/gastownhall/gascity/internal/connect/workerbearer"
 	"github.com/gastownhall/gascity/internal/runtime"
 )
 
-// readWorkerKeyFile decodes the key file the way tokenrender.LoadKey does.
-func readWorkerKeyFile(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading worker key: %v", err)
-	}
-	key, err := base64.RawURLEncoding.DecodeString(string(bytes.TrimRight(bytes.TrimSpace(data), "=")))
-	if err != nil {
-		t.Fatalf("decoding worker key: %v", err)
-	}
-	return key
-}
-
-func TestNewWorkerBearerMinter_CreatesKeyAndMintsVerifiableBearer(t *testing.T) {
+func TestNewWorkerBearerMinter_MintsABearerTheWorkerListenerAccepts(t *testing.T) {
 	t.Setenv(remoteStageControllerEnv, "")
 	cityPath := t.TempDir()
-	mint := newWorkerBearerMinter("hy", cityPath)
-
-	token, err := mint("gs-abc", 3)
+	token, err := newWorkerBearerMinter("hy", cityPath)("gs-abc", 3)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
-	path := workerBearerKeyPath(cityPath)
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("key not created at %s: %v", path, err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("key mode = %04o, want 0600", perm)
-	}
-	want, err := connect.MintBearer(readWorkerKeyFile(t, path), "hy", "gs-abc", 3)
-	if err != nil {
-		t.Fatalf("MintBearer: %v", err)
-	}
-	if token != want {
-		t.Fatalf("minted bearer does not verify against the key at %s", path)
-	}
-
-	// The key is created once and reused: the same incarnation mints the
-	// same bearer, a new generation a different one.
-	again, err := mint("gs-abc", 3)
-	if err != nil || again != token {
-		t.Fatalf("second mint = (%v), want the same bearer", err)
-	}
-	next, err := mint("gs-abc", 4)
-	if err != nil || next == token {
-		t.Fatalf("mint for generation 4 = (%v), want a different bearer", err)
+	id, gen, err := workerbearer.Verify(cityPath, "hy", token)
+	if err != nil || id != "gs-abc" || gen != 3 {
+		t.Fatalf("workerbearer.Verify = %q, %d, %v; want gs-abc, 3, nil", id, gen, err)
 	}
 }
 
@@ -75,23 +35,8 @@ func TestNewWorkerBearerMinter_RefusesOnRemoteStage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "remote stage") {
 		t.Fatalf("mint on a remote stage = %v, want a refusal", err)
 	}
-	if _, statErr := os.Stat(workerBearerKeyPath(cityPath)); !errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Stat(workerbearer.KeyPath(cityPath)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("a remote stage created a worker key (stat err %v)", statErr)
-	}
-}
-
-func TestNewWorkerBearerMinter_RefusesAnUnreadableKey(t *testing.T) {
-	t.Setenv(remoteStageControllerEnv, "")
-	cityPath := t.TempDir()
-	path := workerBearerKeyPath(cityPath)
-	if err := os.MkdirAll(strings.TrimSuffix(path, "/key"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("short\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newWorkerBearerMinter("hy", cityPath)("gs-abc", 1); err == nil {
-		t.Fatal("mint with a malformed key succeeded; want a loud failure")
 	}
 }
 
@@ -119,7 +64,7 @@ func TestNewSessionProviderForCityByName_HybridSSHWiresWorkerAPIPort(t *testing.
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Start error = %v, want context.Canceled after the worker env was projected", err)
 		}
-		if _, err := os.Stat(workerBearerKeyPath(cityPath)); err != nil {
+		if _, err := os.Stat(workerbearer.KeyPath(cityPath)); err != nil {
 			t.Fatalf("Start did not mint under the city key: %v", err)
 		}
 	})
@@ -144,7 +89,7 @@ func TestNewSessionProviderForCityByName_HybridSSHWiresWorkerAPIPort(t *testing.
 			t.Fatalf("newSessionProviderForCityByName(hybrid+ssh): %v", err)
 		}
 		_ = sp.Start(canceled, "rig--remote-1", runtime.Config{Command: "agent"})
-		if _, err := os.Stat(workerBearerKeyPath(cityPath)); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(workerbearer.KeyPath(cityPath)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("a city without api_port got a worker key (stat err %v)", err)
 		}
 	})
