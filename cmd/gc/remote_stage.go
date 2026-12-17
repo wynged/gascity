@@ -16,8 +16,10 @@ package main
 // infrastructure class refuses, naming the controller's city, before any
 // binding is resolved, opened or created; genesis is unreachable. Work ids
 // still resolve to the work store. This is the degraded mode the owner chose
-// for --force=remote-runtime (decision O1): loud refusals until worker-site
-// transport (CN-2) or an HTTP-served binding exists, never split brain.
+// for --force=remote-runtime (decision O1): loud refusals, never split brain.
+// The HTTP-served binding is the worker API (worker_transport.go): a box
+// session carrying GC_WORKER_API sends its session-scoped infrastructure
+// commands to the controller instead of refusing them.
 //
 // The worker-site plane (.gc/control-plane.toml) is deliberately not reused:
 // it disables controller and runtime dials wholesale, which pods depend on.
@@ -54,9 +56,11 @@ func remoteStagePath(cityPath string) string {
 }
 
 // The remote-stage environment. A pod's spec sets these (internal/runtime/k8s
-// remoteStageEnv, and gc-session-k8s's manifest), so a gc process started from
-// the pod's environment is a remote stage from its first instruction, before
-// and regardless of the on-disk record. That covers the entrypoint, the agent
+// remoteStageEnv, and gc-session-k8s's manifest), and the ssh provider sets
+// them on every box session (internal/runtime/ssh remoteStageSessionEnv), so
+// a gc process started from the pod's or session's environment is a remote
+// stage from its first instruction, before and regardless of the on-disk
+// record. That covers the entrypoint, the agent
 // and its tmux server (the k8s provider re-exports them through su for
 // LINUX_USERNAME pods), and kubectl exec'd commands. A process started with a
 // deliberately cleared environment (another su -, env -i) is not covered by
@@ -136,8 +140,8 @@ func (e errRemoteStageInfra) Error() string {
 	if city == "" {
 		city = e.stage.ControllerPath
 	}
-	return fmt.Sprintf("this directory is a remote stage of city %s (%s); its infrastructure classes (mail, nudges, sessions, orders, workflows) are served by %s's controller and are refused here until worker-site transport (CN-2) exists. Work-class commands still run. Run infrastructure commands on the controller host",
-		city, e.stage.ControllerPath, city)
+	return fmt.Sprintf("this directory is a remote stage of city %s (%s); its infrastructure classes (mail, nudges, sessions, orders, workflows) are served by %s's controller and are refused here. A box session reaches gc mail send, gc runtime drain-ack, gc runtime request-restart and gc hook --claim's session operations over the worker API: set [session.ssh] api_port, run the supervisor's worker listener ([supervisor] worker_port) and forward it with ssh -R, and the session's environment carries %s and %s. Work-class commands still run. Run other infrastructure commands on the controller host",
+		city, e.stage.ControllerPath, city, workerAPIEnv, workerTokenEnv)
 }
 
 // remoteStageStorageRefusal refuses the infrastructure classes of a remote
@@ -221,8 +225,10 @@ func newStorageRemoteStageCmd(stdout, stderr io.Writer) *cobra.Command {
 		Long: `A remote stage is a copy of a city on a host that runs sessions for a
 controller elsewhere (a K8S pod, an SSH host). On a remote stage of a split
 city every infrastructure class refuses, naming the controller's city, and no
-local binding is ever created. K8S pods are marked automatically; mark an SSH
-host's city directory with this command.`,
+local binding is ever created. K8S pods, and the sessions the ssh runtime
+starts, are marked automatically through their environment; mark an SSH
+host's city directory with this command so a gc run outside those sessions
+is a remote stage too.`,
 	}
 	var controller, name string
 	mark := &cobra.Command{

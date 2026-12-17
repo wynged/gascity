@@ -93,8 +93,8 @@ func bornSplitStorageConfig() *config.StorageConfig {
 //
 // A city is born split unless it asked for single-store, or a split city
 // would not serve it: a remote session runtime, whose sessions refuse mail,
-// nudges, sessions, orders and workflows on a split city until worker-site
-// transport (CN-2) exists, a bead prefix its name derives in the reserved
+// nudges, sessions, orders and workflows on a split city unless the worker
+// API serves them (remoteSessionsServedByWorkerAPI), a bead prefix its name derives in the reserved
 // namespace a split city's binding mints under, or a bd that a split city's
 // gc bd refuses. An explicit --storage=split on a remote session runtime is
 // refused rather than quietly overridden; an explicit split, or a --prefix,
@@ -103,7 +103,7 @@ func resolveInitStorage(cfg *config.City, cityPath string, choice initStorageCho
 	if choice == initStorageSingle {
 		return nil, "", nil
 	}
-	if runtime, remote := cityRunsRemoteSessions(cfg, cityPath); remote {
+	if runtime, remote := cityRunsRemoteSessions(cfg, cityPath); remote && !remoteSessionsServedByWorkerAPI(cfg, runtime) {
 		hold := remoteSessionsSplitHold(runtime)
 		if choice == initStorageSplit {
 			return nil, "", fmt.Errorf("--storage=split: %s; use --storage=single", hold.reason)
@@ -147,7 +147,7 @@ func (h initSplitHold) notice() string {
 // remote hosts single-store.
 func remoteSessionsSplitHold(runtime string) initSplitHold {
 	return initSplitHold{
-		reason: fmt.Sprintf("this city's session runtime %q runs sessions on remote hosts, and a split city's remote sessions refuse mail, nudges, sessions, orders and workflows until worker-site transport (CN-2) exists", runtime),
+		reason: fmt.Sprintf("this city's session runtime %q runs sessions on remote hosts, and a split city's remote sessions refuse mail, nudges, sessions, orders and workflows unless they reach the controller over worker-site transport (CN-2): %s", runtime, workerAPITransportHint),
 		remedy: initSplitLaterRemedy,
 	}
 }
@@ -209,7 +209,7 @@ func initFromSplitStorageNotice(fs fsys.FS, srcToml, cityPath string) (string, e
 // on this host: a remote session runtime, or a bd a split city's gc bd
 // refuses.
 func initFromSplitHold(src *config.City, cityPath string) initSplitHold {
-	if runtime, remote := cityRunsRemoteSessions(src, cityPath); remote {
+	if runtime, remote := cityRunsRemoteSessions(src, cityPath); remote && !remoteSessionsServedByWorkerAPI(src, runtime) {
 		return remoteSessionsSplitHold(runtime)
 	}
 	return bdStoreSplitHold(src)

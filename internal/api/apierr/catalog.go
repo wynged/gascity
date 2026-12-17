@@ -100,7 +100,18 @@ var (
 	PackCredentialRequired = Register(ProblemType{Code: "pack-credential-required", Status: http.StatusConflict, Title: "Pack Credential Required"})
 
 	// Authorization / capability.
-	Forbidden      = Register(ProblemType{Code: "forbidden", Status: http.StatusForbidden, Title: "Forbidden"})
+	Forbidden = Register(ProblemType{Code: "forbidden", Status: http.StatusForbidden, Title: "Forbidden"})
+	// WorkerUnauthorized refuses a worker-listener request whose bearer does
+	// not authenticate: missing or malformed, minted under another key or
+	// for another city, or naming a session row that is gone, closed, or at
+	// another generation (the session restarted since the bearer was minted).
+	// The client recovers only with a bearer for its current incarnation.
+	WorkerUnauthorized = Register(ProblemType{Code: "worker-unauthorized", Status: http.StatusUnauthorized, Title: "Worker Bearer Rejected"})
+	// WorkerRefused is an authenticated worker operation the session's row
+	// refuses: an instance token that is not the row's, a drain-ack the row
+	// check or the held-claim release refuses, a restart request that names
+	// another incarnation. Nothing was done; the detail says why.
+	WorkerRefused  = Register(ProblemType{Code: "worker-refused", Status: http.StatusConflict, Title: "Worker Operation Refused"})
 	NotImplemented = Register(ProblemType{Code: "not-implemented", Status: http.StatusNotImplemented, Title: "Not Implemented"})
 
 	// Idempotency (two-phase reserve/complete).

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,63 @@ func TestLoadConfigSeedsIsolatedGCHomeConfig(t *testing.T) {
 	}
 	if reloaded.Supervisor.Port != cfg.Supervisor.Port {
 		t.Fatalf("reloaded supervisor port = %d, want %d", reloaded.Supervisor.Port, cfg.Supervisor.Port)
+	}
+}
+
+func TestLoadConfigSeedsIsolatedWorkerPort(t *testing.T) {
+	t.Setenv("GC_HOME", t.TempDir())
+	cfg, err := LoadConfig(ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, ok := cfg.Supervisor.WorkerListenAddr()
+	if !ok {
+		t.Fatal("seeded isolated config disabled the worker listener")
+	}
+	if cfg.Supervisor.WorkerPort <= 0 || cfg.Supervisor.WorkerPort == DefaultWorkerPort || cfg.Supervisor.WorkerPort == cfg.Supervisor.Port {
+		t.Fatalf("seeded worker_port = %d (api port %d), want a reserved port of its own, not %d", cfg.Supervisor.WorkerPort, cfg.Supervisor.Port, DefaultWorkerPort)
+	}
+	if want := "127.0.0.1:" + strconv.Itoa(cfg.Supervisor.WorkerPort); addr != want {
+		t.Fatalf("WorkerListenAddr = %q, want %q", addr, want)
+	}
+}
+
+func TestWorkerListenAddr(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sec    Section
+		want   string
+		wantOK bool
+	}{
+		{name: "default", sec: Section{}, want: "127.0.0.1:8373", wantOK: true},
+		{name: "port", sec: Section{WorkerPort: 9001}, want: "127.0.0.1:9001", wantOK: true},
+		{name: "bind", sec: Section{WorkerBind: "::1", WorkerPort: 9001}, want: "[::1]:9001", wantOK: true},
+		{name: "main bind is not inherited", sec: Section{Bind: "0.0.0.0"}, want: "127.0.0.1:8373", wantOK: true},
+		{name: "disabled", sec: Section{WorkerPort: -1}, wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := tc.sec.WorkerListenAddr()
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("WorkerListenAddr = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestLoadConfigReadsWorkerListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "supervisor.toml")
+	if err := os.WriteFile(path, []byte("[supervisor]\nworker_port = -1\nworker_bind = \"127.0.0.2\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Supervisor.WorkerPort != -1 || cfg.Supervisor.WorkerBind != "127.0.0.2" {
+		t.Fatalf("worker listener = %q:%d, want 127.0.0.2:-1", cfg.Supervisor.WorkerBind, cfg.Supervisor.WorkerPort)
+	}
+	if _, ok := cfg.Supervisor.WorkerListenAddr(); ok {
+		t.Fatal("worker_port = -1 must disable the worker listener")
 	}
 }
 

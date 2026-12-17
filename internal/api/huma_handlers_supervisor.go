@@ -193,10 +193,12 @@ func humaCSRFMiddleware(api huma.API) func(ctx huma.Context, next func(huma.Cont
 }
 
 // humaReadOnlyMiddleware rejects mutation requests when the server is in
-// read-only mode.
+// read-only mode. The worker routes are exempt: read-only is the main
+// listener's posture on a non-loopback bind, and the worker routes are
+// served only on the worker listener, each admitted by its session's bearer.
 func humaReadOnlyMiddleware(api huma.API) func(ctx huma.Context, next func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
-		if isMutationMethod(ctx.Method()) {
+		if isMutationMethod(ctx.Method()) && !isWorkerOperation(ctx.Operation()) {
 			_ = huma.WriteErr(api, ctx, http.StatusForbidden, "read_only: mutations disabled: server bound to non-localhost address")
 			return
 		}

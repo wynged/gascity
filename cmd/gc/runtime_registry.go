@@ -127,14 +127,24 @@ func buildRuntimeRegistry() *registry.Registry {
 	// endpoint (the anonymous form; the named, structured form with explicit
 	// key/known_hosts is a [runtimes.<name>] ssh declaration). Key + known_hosts
 	// resolve via ssh's own config (~/.ssh/config).
-	must(r.RegisterPrefix("ssh:", func(name string, sc config.SessionConfig, _, _ string) (runtime.Provider, error) {
+	//
+	// Every ssh session is marked a remote stage of this city
+	// (WithControllerCity). With [session.ssh] api_port set it also gets the
+	// worker-API env and a per-session bearer minted on this host
+	// (newWorkerBearerMinter); hybrid's ssh leg resolves through here too.
+	must(r.RegisterPrefix("ssh:", func(name string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 		ep, err := sessionssh.ParseEndpoint(strings.TrimPrefix(name, "ssh:"))
 		if err != nil {
 			return nil, err
 		}
-		var opts []sessionssh.Option
+		opts := []sessionssh.Option{sessionssh.WithControllerCity(cityName, cityPath)}
 		if sc.SSH.DoltPort > 0 {
 			opts = append(opts, sessionssh.WithDoltPort(strconv.Itoa(sc.SSH.DoltPort)))
+		}
+		if sc.SSH.APIPort > 0 {
+			opts = append(opts,
+				sessionssh.WithWorkerAPIPort(strconv.Itoa(sc.SSH.APIPort)),
+				sessionssh.WithWorkerBearerMinter(newWorkerBearerMinter(cityName, cityPath)))
 		}
 		return sessionssh.NewSeamBacked(ep, opts...), nil
 	}))
@@ -244,35 +254,49 @@ func packRuntimeDeclarationChanged(oldCfg, newCfg *config.City, name string) boo
 	return oldOK && (oldRT.Command != newRT.Command || oldRT.Protocol != newRT.Protocol)
 }
 
+// sshLegSelected reports whether the provider selected by name is an ssh:
+// endpoint, or a hybrid provider whose remote leg is one before or after a
+// reload.
+func sshLegSelected(oldCfg, newCfg *config.City, name string) bool {
+	if oldCfg == nil || newCfg == nil {
+		return false
+	}
+	if strings.HasPrefix(name, "ssh:") {
+		return true
+	}
+	return name == "hybrid" &&
+		(strings.HasPrefix(oldCfg.Session.EffectiveRemoteProvider(), "ssh:") ||
+			strings.HasPrefix(newCfg.Session.EffectiveRemoteProvider(), "ssh:"))
+}
+
 // sshDoltPortChanged reports whether a reload changes the box-side Dolt tunnel
 // port ([session.ssh] dolt_port) an ssh provider — or a hybrid provider whose
 // remote leg is an ssh: endpoint — captured at construction.
 func sshDoltPortChanged(oldCfg, newCfg *config.City, name string) bool {
-	if oldCfg == nil || newCfg == nil {
-		return false
-	}
-	if !strings.HasPrefix(name, "ssh:") {
-		if name != "hybrid" {
-			return false
-		}
-		if !strings.HasPrefix(oldCfg.Session.EffectiveRemoteProvider(), "ssh:") &&
-			!strings.HasPrefix(newCfg.Session.EffectiveRemoteProvider(), "ssh:") {
-			return false
-		}
-	}
-	return oldCfg.Session.SSH.DoltPort != newCfg.Session.SSH.DoltPort
+	return sshLegSelected(oldCfg, newCfg, name) &&
+		oldCfg.Session.SSH.DoltPort != newCfg.Session.SSH.DoltPort
+}
+
+// sshWorkerAPIPortChanged reports whether a reload changes the box-side
+// worker-API tunnel port ([session.ssh] api_port) an ssh provider — or a
+// hybrid provider whose remote leg is an ssh: endpoint — captured at
+// construction.
+func sshWorkerAPIPortChanged(oldCfg, newCfg *config.City, name string) bool {
+	return sshLegSelected(oldCfg, newCfg, name) &&
+		oldCfg.Session.SSH.APIPort != newCfg.Session.SSH.APIPort
 }
 
 // sessionProviderRebuildNeeded reports whether a reload must rebuild the
 // session provider for reasons other than an ACP composition flip: the
 // selection name changed, the pack runtime declaration behind it changed,
-// a hybrid provider's remote backend changed, or the Dolt tunnel port an ssh
-// or hybrid-ssh provider captured changed.
+// a hybrid provider's remote backend changed, or the Dolt or worker-API
+// tunnel port an ssh or hybrid-ssh provider captured changed.
 func sessionProviderRebuildNeeded(oldCfg, newCfg *config.City, oldName, newName string) bool {
 	return oldName != newName ||
 		packRuntimeDeclarationChanged(oldCfg, newCfg, newName) ||
 		hybridRemoteBackendChanged(oldCfg, newCfg, newName) ||
-		sshDoltPortChanged(oldCfg, newCfg, newName)
+		sshDoltPortChanged(oldCfg, newCfg, newName) ||
+		sshWorkerAPIPortChanged(oldCfg, newCfg, newName)
 }
 
 // providerSwapSummaryFor describes a session provider swap for the reload
@@ -288,6 +312,8 @@ func providerSwapSummaryFor(oldCfg, newCfg *config.City, oldName, newName string
 		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
 	case sshDoltPortChanged(oldCfg, newCfg, newName):
 		return fmt.Sprintf("%s Dolt port changed", displayProviderName(newName))
+	case sshWorkerAPIPortChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s worker API port changed", displayProviderName(newName))
 	default:
 		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
 	}

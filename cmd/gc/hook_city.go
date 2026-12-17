@@ -38,6 +38,21 @@ type hookCity struct {
 
 	mu    sync.Mutex
 	front *session.Store
+
+	workerOnce sync.Once
+	worker     *boxWorker
+}
+
+// boxWorker is the invocation's worker transport when it runs in a box
+// session of a remote stage with the worker API (boxWorkerTransport), else
+// nil. Resolved once, so the session's own row is read at most once.
+func (h *hookCity) boxWorker() *boxWorker {
+	h.workerOnce.Do(func() {
+		if bw, ok := boxWorkerTransport(h.path); ok {
+			h.worker = bw
+		}
+	})
+	return h.worker
 }
 
 // hookCityStoreOpener opens the city store behind a hook invocation's session
@@ -76,7 +91,8 @@ func (h *hookCity) recorder() events.Recorder {
 // claimOps returns claim ops whose session seams (the drain-pending probe, the
 // session work-dir lookup, the current-claim stamp and its clear, and the
 // work_started write, removal and read) answer through the invocation's one
-// session front door, whose claim store refs are read off its loaded config, whose
+// session front door (on a box session with the worker API, the drain-pending
+// probe and the current-claim stamp answer through that API instead), whose claim store refs are read off its loaded config, whose
 // workflow input absence proof reads the stores of its city that could hold the
 // input (proveInputAbsentAcrossCity), and whose events
 // and continuation nudge reach the invocation's city without resolving it again. Every other
@@ -91,6 +107,13 @@ func (h *hookCity) claimOps() hookClaimOps {
 	}
 	ops.StampSessionClaim = func(sessionID, beadID string) error {
 		return stampSessionCurrentClaimVia(h.sessionFront, sessionID, beadID)
+	}
+	// A box session reads its drain state and stamps its claim on its own
+	// row through the controller's worker API; the work-store claim itself
+	// stays local.
+	if bw := h.boxWorker(); bw != nil {
+		ops.DrainPending = bw.drainPending
+		ops.StampSessionClaim = bw.stampSessionClaim
 	}
 	ops.EmitClaimRejected = func(beadID, existingClaimant, attemptedClaimant string) {
 		emitClaimRejected(h.recorder(), beadID, existingClaimant, attemptedClaimant)

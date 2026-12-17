@@ -28,12 +28,20 @@ func (p *Provider) boxDoltPort() string {
 }
 
 // projectSessionEnv adapts cfgEnv for execution on the remote box without
-// mutating cfgEnv, and names the box in [boxEnv] so gc inside the session
-// acts on it locally.
+// mutating cfgEnv: the Dolt target, the remote-stage marker and, with a
+// worker API port, the worker-API transport (see [Provider.boxSessionEnv]).
+// It names the box in [boxEnv] so gc inside the session acts on it locally.
 func (p *Provider) projectSessionEnv(cfgEnv map[string]string) (map[string]string, error) {
 	env, err := projectSessionEnv(cfgEnv, p.boxDoltPort())
 	if err != nil {
 		return nil, err
+	}
+	boxOnly, err := p.boxSessionEnv(cfgEnv)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range boxOnly {
+		env[k] = v
 	}
 	env[boxEnv] = p.conn.ep.boxID()
 	return env, nil
