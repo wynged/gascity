@@ -75,6 +75,17 @@ var envArgvSafe = map[string]bool{
 	"GC_SKILLS_DIR":      true,
 	// GC_SSH_BOX names the box an ssh session runs on (internal/runtime/ssh).
 	"GC_SSH_BOX": true,
+	// The remote-stage marker (cmd/gc remote_stage.go) names the controller's
+	// city directory and name; the ssh and k8s providers set it on every box
+	// session, so listing it keeps a credential-free session off the
+	// private-file path.
+	"GC_REMOTE_STAGE_CITY":       true,
+	"GC_REMOTE_STAGE_CONTROLLER": true,
+	// The worker-API address (a box-side loopback URL) and the city it
+	// serves. GC_WORKER_TOKEN, the bearer that authenticates calls to it, is
+	// NOT here.
+	"GC_WORKER_API":  true,
+	"GC_WORKER_CITY": true,
 }
 
 // metaCapabilityEnv names the values a provider's private meta sidecar must

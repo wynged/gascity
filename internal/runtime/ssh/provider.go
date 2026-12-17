@@ -68,14 +68,18 @@ func paneTarget(name string) string {
 // AcceptStartupDialogs), live SessionLive re-apply via RunLive (a no-op, like
 // k8s), and CopyTo.
 type Provider struct {
-	conn            *Conn
-	postStartSettle time.Duration      // settle before the post-start liveness recheck
-	verbTimeout     time.Duration      // bound on each context-free verb; 0 means defaultVerbTimeout
-	doltPort        string             // box-side Dolt tunnel port ([WithDoltPort])
-	psDegraded      atomic.Bool        // ProcessAlive's degraded episode is logged once
-	transport       atomic.Int32       // the box's last transport state (see noteTransport); each failed episode is logged once
-	pokes           runtime.PokeLedger // gc's own input, discounted from GetLastActivity
-	now             func() time.Time   // the poke ledger's clock; nil is time.Now
+	conn             *Conn
+	postStartSettle  time.Duration      // settle before the post-start liveness recheck
+	verbTimeout      time.Duration      // bound on each context-free verb; 0 means defaultVerbTimeout
+	doltPort         string             // box-side Dolt tunnel port ([WithDoltPort])
+	workerAPIPort    string             // box-side worker-API tunnel port ([WithWorkerAPIPort])
+	mintWorkerBearer WorkerBearerMinter // mints GC_WORKER_TOKEN ([WithWorkerBearerMinter])
+	cityName         string             // controller's city name ([WithControllerCity])
+	cityPath         string             // controller's city directory ([WithControllerCity])
+	psDegraded       atomic.Bool        // ProcessAlive's degraded episode is logged once
+	transport        atomic.Int32       // the box's last transport state (see noteTransport); each failed episode is logged once
+	pokes            runtime.PokeLedger // gc's own input, discounted from GetLastActivity
+	now              func() time.Time   // the poke ledger's clock; nil is time.Now
 }
 
 var (
@@ -268,6 +272,14 @@ const defaultRemoteShell = "/bin/sh"
 //     BEADS_DOLT_AUTO_START=0 so bd on the box never auto-starts an empty
 //     local Dolt server; missing or invalid box port configuration aborts
 //     Start before contacting the box.
+//   - The session is marked a remote stage of the controller's city
+//     (GC_REMOTE_STAGE_CONTROLLER / GC_REMOTE_STAGE_CITY, from
+//     [WithControllerCity]) whenever that city is known, as k8s pods are.
+//   - With a worker API port ([WithWorkerAPIPort], [session.ssh] api_port) the
+//     session also gets GC_WORKER_API, GC_WORKER_CITY and a GC_WORKER_TOKEN
+//     bearer minted for its GC_SESSION_ID and GC_RUNTIME_EPOCH
+//     ([WithWorkerBearerMinter]); the token is staged like any secret, and a
+//     bearer that cannot be minted aborts Start before contacting the box.
 //   - PreStart commands run on the box BEFORE session creation; a failure
 //     aborts (the agent never launches into an unprepared workdir).
 //   - new-session creates the tmux session. A name that already exists fails

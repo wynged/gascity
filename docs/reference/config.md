@@ -849,6 +849,7 @@ SSHSessionConfig holds settings for the SSH session provider.
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `dolt_port` | integer |  |  | DoltPort is the loopback TCP port on the remote box where a reverse tunnel (for example, `ssh -N -R 127.0.0.1:&lt;port&gt;:127.0.0.1:&lt;dolt-port&gt;`) forwards the city's managed Dolt server. Applies to every `ssh:` endpoint in the city, including hybrid's ssh remote leg. Set to 0 or omit when no box-side tunnel port is configured. |
+| `api_port` | integer |  |  | APIPort is the loopback TCP port on the remote box where a reverse tunnel (for example, `ssh -N -R 127.0.0.1:&lt;port&gt;:127.0.0.1:8373`) forwards the supervisor's worker-only API listener. When set, every session on an `ssh:` endpoint, including hybrid's ssh remote leg, gets GC_WORKER_API, GC_WORKER_CITY and a per-session GC_WORKER_TOKEN bearer, and a session whose bearer cannot be minted fails to start. Set to 0 or omit when no box-side worker API tunnel is configured. |
 
 ## Service
 

@@ -2992,6 +2992,12 @@
           "maximum": 65535,
           "minimum": 0,
           "description": "DoltPort is the loopback TCP port on the remote box where a reverse\ntunnel (for example, `ssh -N -R 127.0.0.1:\u003cport\u003e:127.0.0.1:\u003cdolt-port\u003e`)\nforwards the city's managed Dolt server. Applies to every `ssh:`\nendpoint in the city, including hybrid's ssh remote leg. Set to 0 or\nomit when no box-side tunnel port is configured."
+        },
+        "api_port": {
+          "type": "integer",
+          "maximum": 65535,
+          "minimum": 0,
+          "description": "APIPort is the loopback TCP port on the remote box where a reverse\ntunnel (for example, `ssh -N -R 127.0.0.1:\u003cport\u003e:127.0.0.1:8373`)\nforwards the supervisor's worker-only API listener. When set, every\nsession on an `ssh:` endpoint, including hybrid's ssh remote leg, gets\nGC_WORKER_API, GC_WORKER_CITY and a per-session GC_WORKER_TOKEN bearer,\nand a session whose bearer cannot be minted fails to start. Set to 0 or\nomit when no box-side worker API tunnel is configured."
         }
       },
       "additionalProperties": false,

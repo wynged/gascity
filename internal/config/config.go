@@ -2027,24 +2027,37 @@ type SSHSessionConfig struct {
 	// endpoint in the city, including hybrid's ssh remote leg. Set to 0 or
 	// omit when no box-side tunnel port is configured.
 	DoltPort int `toml:"dolt_port,omitempty" jsonschema:"minimum=0,maximum=65535"`
+	// APIPort is the loopback TCP port on the remote box where a reverse
+	// tunnel (for example, `ssh -N -R 127.0.0.1:<port>:127.0.0.1:8373`)
+	// forwards the supervisor's worker-only API listener. When set, every
+	// session on an `ssh:` endpoint, including hybrid's ssh remote leg, gets
+	// GC_WORKER_API, GC_WORKER_CITY and a per-session GC_WORKER_TOKEN bearer,
+	// and a session whose bearer cannot be minted fails to start. Set to 0 or
+	// omit when no box-side worker API tunnel is configured.
+	APIPort int `toml:"api_port,omitempty" jsonschema:"minimum=0,maximum=65535"`
 }
 
 // ValidateSSHSessionConfig validates settings under [session.ssh].
-// A zero DoltPort means unset; any non-zero value must be a valid TCP port (1..65535).
+// A zero DoltPort or APIPort means unset; any non-zero value must be a valid
+// TCP port (1..65535).
 func ValidateSSHSessionConfig(cfg *City, source string) error {
 	if cfg == nil {
 		return nil
 	}
-	port := cfg.Session.SSH.DoltPort
-	if port == 0 {
-		return nil
+	prefix := "[session.ssh]"
+	if source != "" {
+		prefix = source + ": [session.ssh]"
 	}
-	if port < 1 || port > 65535 {
-		prefix := "[session.ssh]"
-		if source != "" {
-			prefix = source + ": [session.ssh]"
+	for _, f := range []struct {
+		key  string
+		port int
+	}{
+		{"dolt_port", cfg.Session.SSH.DoltPort},
+		{"api_port", cfg.Session.SSH.APIPort},
+	} {
+		if f.port != 0 && (f.port < 1 || f.port > 65535) {
+			return fmt.Errorf("%s %s must be between 1 and 65535: got %d", prefix, f.key, f.port)
 		}
-		return fmt.Errorf("%s dolt_port must be between 1 and 65535: got %d", prefix, port)
 	}
 	return nil
 }
