@@ -37,6 +37,7 @@ var requireIdempotency = map[string]bool{
 	"submit-session":          true,
 	"send-session-message":    true,
 	"respond-session":         true,
+	"worker-send-mail":        true,
 	"post-v0-city-by-city-name-session-by-id-stop":    true,
 	"post-v0-city-by-city-name-session-by-id-wake":    true,
 	"post-v0-city-by-city-name-session-by-id-kill":    true,
@@ -82,6 +83,14 @@ var exemptFromIdempotency = map[string]bool{
 	// cancel-session-op is idempotent by state: the first recorded cancel
 	// wins and a retry answers already_terminal or requested.
 	"cancel-session-op": true,
+	// The worker routes other than mail set a state on the caller's own
+	// session row: a drain-ack acks the same incarnation again (re-running
+	// is safe, as for gc runtime drain-ack), a restart request finds the row
+	// already requesting it and writes nothing, and a claim stamp
+	// compare-and-skips.
+	"worker-drain-ack":                                         true,
+	"worker-request-restart":                                   true,
+	"worker-claim-stamp":                                       true,
 	"post-v0-city-by-city-name-agent-by-base-by-action":        true,
 	"post-v0-city-by-city-name-agent-by-dir-by-base-by-action": true,
 	"post-v0-city-by-city-name-bead-by-id-assign":              true,

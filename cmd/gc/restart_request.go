@@ -164,19 +164,22 @@ func restartHintOps(cityPath string, sp runtime.Provider) drainOps {
 // session row through the worker boundary, fenced to the caller's instance
 // token. A nil sessStore records nothing (recordRestart reports it).
 func sessionRestartRecorder(cityPath string, sessStore beads.Store, sp runtime.Provider, cfg *config.City, target string) func(token string) error {
-	return sessionFencedReset(cityPath, sessStore, sp, cfg, target, worker.FencedResetHandle.ResetFenced)
+	return sessionFencedReset(cityPath, sessStore, sp, cfg, target, restartRecordsOnlyByCAS(cityPath, cfg), worker.FencedResetHandle.ResetFenced)
 }
 
 // sessionRestartChecker decides, writing nothing, whether
 // sessionRestartRecorder's write would record the request. A nil sessStore
 // decides nothing.
 func sessionRestartChecker(cityPath string, sessStore beads.Store, sp runtime.Provider, cfg *config.City, target string) func(token string) error {
-	return sessionFencedReset(cityPath, sessStore, sp, cfg, target, worker.FencedResetHandle.CheckResetFenced)
+	return sessionFencedReset(cityPath, sessStore, sp, cfg, target, restartRecordsOnlyByCAS(cityPath, cfg), worker.FencedResetHandle.CheckResetFenced)
 }
 
 // sessionFencedReset runs op with the caller's token on target's worker
-// handle, which must be bound to a session row. A nil sessStore returns nil.
-func sessionFencedReset(cityPath string, sessStore beads.Store, sp runtime.Provider, cfg *config.City, target string,
+// handle, which must be bound to a session row, and casOnly as the fenced
+// write's question: a one-shot command asks the running controller
+// (restartRecordsOnlyByCAS), the controller its own latch
+// (controllerState.WorkerRequestRestart). A nil sessStore returns nil.
+func sessionFencedReset(cityPath string, sessStore beads.Store, sp runtime.Provider, cfg *config.City, target string, casOnly func() bool,
 	op func(worker.FencedResetHandle, context.Context, string, func() bool) error,
 ) func(token string) error {
 	if sessStore == nil {
@@ -191,7 +194,7 @@ func sessionFencedReset(cityPath string, sessStore beads.Store, sp runtime.Provi
 		if !ok {
 			return fmt.Errorf("session %q has no session row to record the restart on", target)
 		}
-		return op(fenced, context.Background(), token, restartRecordsOnlyByCAS(cityPath, cfg))
+		return op(fenced, context.Background(), token, casOnly)
 	}
 }
 

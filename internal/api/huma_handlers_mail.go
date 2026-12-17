@@ -386,19 +386,26 @@ func (s *Server) humaHandleMailGet(ctx context.Context, input *MailGetInput) (*I
 // Body validation (To and Subject required, minLength:"1") is enforced by
 // the framework from MailSendInput's struct tags.
 func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (*IndexOutput[mail.Message], error) {
-	index := s.latestIndex()
 	if err := s.refuseUnconfiguredMailSender(ctx, input.Body.From); err != nil {
 		return nil, err
 	}
-	resolved, resolveErr := s.resolveMailSendRecipientWithContext(ctx, input.Body.To)
+	return s.sendMailAs(ctx, input.Body.From, input.Body.To, input.Body.Subject, input.Body.Body, input.Body.Rig,
+		"/v0/mail", input.IdempotencyKey, input.Body)
+}
+
+// sendMailAs sends one message from a sender the caller has already
+// settled: POST /mail's after its configured-identity check, the worker
+// route's from the bearer's session. It resolves the recipient, sends at
+// most once per Idempotency-Key within idemScope (idemBody is what a
+// replay must match), and records mail.sent.
+func (s *Server) sendMailAs(ctx context.Context, from, to, subject, body, rig, idemScope, idemKey string, idemBody any) (*IndexOutput[mail.Message], error) {
+	index := s.latestIndex()
+	resolved, resolveErr := s.resolveMailSendRecipientWithContext(ctx, to)
 	if resolveErr != nil {
-		if errors.Is(resolveErr, errMailNoBeadStore) {
-			return nil, apierr.InvalidRequest.Msg(resolveErr.Error())
-		}
 		return nil, apierr.InvalidRequest.Msg(resolveErr.Error())
 	}
 
-	mp := s.findMailProvider(input.Body.Rig)
+	mp := s.findMailProvider(rig)
 	if mp == nil {
 		return nil, apierr.InvalidRequest.Msg("no mail provider available")
 	}
@@ -407,15 +414,15 @@ func (s *Server) humaHandleMailSend(ctx context.Context, input *MailSendInput) (
 	// is skipped entirely, so no duplicate Send, telemetry op, or MailSent event
 	// fires, and the index cached with the message is returned, not the current
 	// head. The helper guarantees the reservation is released on a send error.
-	res, err := withIndexedIdempotency(s.idem, "/v0/mail", input.IdempotencyKey, input.Body, index,
+	res, err := withIndexedIdempotency(s.idem, idemScope, idemKey, idemBody, index,
 		func() (mail.Message, error) {
-			sent, sendErr := mp.Send(input.Body.From, resolved, input.Body.Subject, input.Body.Body)
+			sent, sendErr := mp.Send(from, resolved, subject, body)
 			telemetry.RecordMailOp(ctx, "send", sendErr)
 			if sendErr != nil {
 				return mail.Message{}, apierr.Internal.Msg(sendErr.Error())
 			}
-			sent.Rig = input.Body.Rig
-			s.recordMailEvent(events.MailSent, sent.From, sent.ID, input.Body.Rig, &sent)
+			sent.Rig = rig
+			s.recordMailEvent(events.MailSent, sent.From, sent.ID, rig, &sent)
 			return sent, nil
 		})
 	if err != nil {

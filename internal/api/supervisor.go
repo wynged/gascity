@@ -194,6 +194,7 @@ func NewSupervisorMux(resolver CityResolver, initializer cityInitializer, readOn
 	}
 	sm.registerSupervisorRoutes()
 	sm.registerCityRoutes()
+	sm.registerWorkerRoutes()
 	documentProblemTypes(sm.humaAPI.OpenAPI())
 	// Declare framework-level response headers (X-GC-Request-Id) via
 	// components.headers + $ref on every operation. Middleware writes
@@ -261,7 +262,8 @@ func (sm *SupervisorMux) serveCityHookProxy(w http.ResponseWriter, r *http.Reque
 //   - /svc/* paths bypass CSRF/read-only entirely (workspace services apply
 //     their own publication rules).
 func (sm *SupervisorMux) Handler() http.Handler {
-	var root http.Handler = http.HandlerFunc(sm.ServeHTTP)
+	// The worker routes are the worker listener's alone (WorkerHandler).
+	var root = refuseWorkerRoutes(http.HandlerFunc(sm.ServeHTTP))
 	// When a verifying key is configured, gate city-scoped mutations on a
 	// signed grant. Wrapping root (innermost, after host/CORS checks) gives the
 	// middleware the request body to bind the grant to, just before dispatch.

@@ -1764,6 +1764,15 @@ func runSupervisor(stdout, stderr io.Writer) int {
 	}()
 	fmt.Fprintf(stdout, "Supervisor API listening on http://%s\n", addr) //nolint:errcheck
 	writeSupervisorDashboardStartup(stdout, dashboardMounted, readOnly, bind, port)
+	if workerAddr, ok := supCfg.Supervisor.WorkerListenAddr(); ok {
+		if workerSrv := startSupervisorWorkerListener(apiMux, workerAddr, stdout, stderr); workerSrv != nil {
+			defer func() {
+				shutCtx, c := context.WithTimeout(context.Background(), 5*time.Second)
+				defer c()
+				workerSrv.Shutdown(shutCtx) //nolint:errcheck
+			}()
+		}
+	}
 
 	// External event forwarders consume the typed supervisor stream without
 	// configuring [events.export]. Allow that long-lived supervisor unit to arm
@@ -3210,3 +3219,27 @@ type cityInitProgress struct {
 
 // Compile-time check that *cityRegistry satisfies api.CityResolver.
 var _ api.CityResolver = (*cityRegistry)(nil)
+
+// startSupervisorWorkerListener serves apiMux's worker routes, and nothing
+// else, on addr ([supervisor] worker_port and worker_bind): the listener a
+// box session reaches through its ssh -R tunnel, where every request is
+// admitted by the session's worker bearer and never by its address
+// (api.SupervisorMux.WorkerHandler). A listener that cannot bind is reported
+// on stderr and skipped, nil returned: the main API and every city run on
+// without it, and box sessions cannot reach the worker API until a restart
+// binds it.
+func startSupervisorWorkerListener(apiMux *api.SupervisorMux, addr string, stdout, stderr io.Writer) *http.Server {
+	lis, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc supervisor: WARNING: worker listener: listen %s failed: %v; box sessions cannot reach the worker API (set [supervisor] worker_port in %s, or worker_port = -1 to disable it)\n", addr, err, supervisor.ConfigPath()) //nolint:errcheck
+		return nil
+	}
+	srv := &http.Server{Handler: apiMux.WorkerHandler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := srv.Serve(lis); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(stderr, "gc supervisor: worker listener: %v\n", err) //nolint:errcheck
+		}
+	}()
+	fmt.Fprintf(stdout, "Supervisor worker API listening on http://%s\n", addr) //nolint:errcheck
+	return srv
+}

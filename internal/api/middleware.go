@@ -41,6 +41,14 @@ var (
 		status: http.StatusBadRequest,
 		body:   []byte(`{"status":400,"title":"Bad Request","detail":"bad_request: city name required in URL"}`),
 	}
+	problemNotOnWorkerListener = problemBody{
+		status: http.StatusNotFound,
+		body:   []byte(`{"status":404,"title":"Not Found","detail":"not_found: the worker listener serves only /v0/city/{cityName}/worker/*"}`),
+	}
+	problemWorkerRouteNotHere = problemBody{
+		status: http.StatusNotFound,
+		body:   []byte(`{"status":404,"title":"Not Found","detail":"not_found: worker routes are served only on the worker listener"}`),
+	}
 	problemCityNotFound = problemBody{
 		status: http.StatusNotFound,
 		body:   []byte(`{"status":404,"title":"Not Found","detail":"not_found: city not found or not running"}`),

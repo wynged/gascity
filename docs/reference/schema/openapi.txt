@@ -3335,6 +3335,8 @@
               "urn:gascity:error:wait-not-found",
               "urn:gascity:error:wake-will-not-start",
               "urn:gascity:error:webhook-rejected",
+              "urn:gascity:error:worker-refused",
+              "urn:gascity:error:worker-unauthorized",
               "urn:gascity:error:workflow-not-found"
             ],
             "format": "uri",
@@ -3394,6 +3396,8 @@
               "urn:gascity:error:wait-not-found",
               "urn:gascity:error:wake-will-not-start",
               "urn:gascity:error:webhook-rejected",
+              "urn:gascity:error:worker-refused",
+              "urn:gascity:error:worker-unauthorized",
               "urn:gascity:error:workflow-not-found"
             ]
           }
@@ -32517,6 +32521,117 @@
         ],
         "type": "object"
       },
+      "WorkerClaimStampInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "bead_id": {
+            "description": "The work bead the session now runs; empty clears the stamp.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bead_id"
+        ],
+        "type": "object"
+      },
+      "WorkerClaimStampOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "bead_id": {
+            "description": "The claim the row now records; empty when cleared.",
+            "type": "string"
+          },
+          "changed": {
+            "description": "False when the row already recorded this claim and nothing was written.",
+            "type": "boolean"
+          },
+          "session_id": {
+            "description": "The session whose row was stamped.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "bead_id",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "WorkerInstanceTokenInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "instance_token": {
+            "description": "The caller's GC_INSTANCE_TOKEN. The operation runs only while the session row records it.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_token"
+        ],
+        "type": "object"
+      },
+      "WorkerMailSendInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "Message body.",
+            "type": "string"
+          },
+          "rig": {
+            "description": "Rig name.",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Message subject.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "to": {
+            "description": "Recipient name.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "to",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "WorkerOpBody": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "description": "The line the matching gc command prints.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session the operation acted on.",
+            "type": "string"
+          },
+          "status": {
+            "description": "acknowledged (drain-ack) or requested (request-restart).",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings the operation reported; the operation still took effect.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "status",
+          "message"
+        ],
+        "type": "object"
+      },
       "WorkerOperationEventPayload": {
         "additionalProperties": false,
         "properties": {
@@ -32631,6 +32746,49 @@
           "started_at",
           "finished_at",
           "duration_ms"
+        ],
+        "type": "object"
+      },
+      "WorkerSelfBody": {
+        "additionalProperties": false,
+        "properties": {
+          "drain_pending": {
+            "description": "The row says draining: the read gc hook --claim's drain fence makes.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "The row's generation, which the bearer is bound to.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reconciler_mode": {
+            "description": "The session reconciler the city's controller latched.",
+            "enum": [
+              "v2",
+              "legacy"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The session bead id the bearer names.",
+            "type": "string"
+          },
+          "session_name": {
+            "description": "The session's runtime session name.",
+            "type": "string"
+          },
+          "template": {
+            "description": "The session's agent template.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "session_name",
+          "template",
+          "generation",
+          "drain_pending",
+          "reconciler_mode"
         ],
         "type": "object"
       },
@@ -59237,6 +59395,863 @@
           }
         },
         "summary": "Get v0 city by city name work ready"
+      }
+    },
+    "/v0/city/{cityName}/worker/claim-stamp": {
+      "post": {
+        "description": "Records bead_id as the bearer's session's current claim, the session-row stamp gc hook --claim makes; an empty bead_id clears it. Served only on the supervisor's worker listener ([supervisor] worker_port, default 8373), never on the main API listener, and only with the session's worker bearer: a missing, forged or stale bearer (its row gone, closed, or at another generation) is 401 worker-unauthorized.",
+        "operationId": "worker-claim-stamp",
+        "parameters": [
+          {
+            "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+            "in": "header",
+            "name": "X-GC-Request",
+            "required": true,
+            "schema": {
+              "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "City name.",
+            "in": "path",
+            "name": "cityName",
+            "required": true,
+            "schema": {
+              "description": "City name.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerClaimStampInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerClaimStampOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          }
+        },
+        "summary": "Stamp the caller's own current claim (worker listener only)"
+      }
+    },
+    "/v0/city/{cityName}/worker/drain-ack": {
+      "post": {
+        "description": "Runs `gc runtime drain-ack` for the bearer's session, as the session: refused unless instance_token is the row's. Served only on the supervisor's worker listener ([supervisor] worker_port, default 8373), never on the main API listener, and only with the session's worker bearer: a missing, forged or stale bearer (its row gone, closed, or at another generation) is 401 worker-unauthorized.",
+        "operationId": "worker-drain-ack",
+        "parameters": [
+          {
+            "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+            "in": "header",
+            "name": "X-GC-Request",
+            "required": true,
+            "schema": {
+              "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "City name.",
+            "in": "path",
+            "name": "cityName",
+            "required": true,
+            "schema": {
+              "description": "City name.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstanceTokenInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerOpBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          }
+        },
+        "summary": "Acknowledge the caller's own drain (worker listener only)"
+      }
+    },
+    "/v0/city/{cityName}/worker/mail": {
+      "post": {
+        "description": "Sends mail as POST /mail does, from the bearer's session's own mail address; the body names no sender. Served only on the supervisor's worker listener ([supervisor] worker_port, default 8373), never on the main API listener, and only with the session's worker bearer: a missing, forged or stale bearer (its row gone, closed, or at another generation) is 401 worker-unauthorized.",
+        "operationId": "worker-send-mail",
+        "parameters": [
+          {
+            "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+            "in": "header",
+            "name": "X-GC-Request",
+            "required": true,
+            "schema": {
+              "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "City name.",
+            "in": "path",
+            "name": "cityName",
+            "required": true,
+            "schema": {
+              "description": "City name.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Idempotency key for safe retries, scoped to the caller's session.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Idempotency key for safe retries, scoped to the caller's session.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerMailSendInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-GC-Cache-Age-S": {
+                "schema": {
+                  "description": "Seconds since the server's bead cache last took in fresh data from its store: a full re-scan, or a write, event or row re-read it applied. It is the cache's age, not each row's, so it grows between re-scans and while the city is suspended. An endpoint reports it only when its body is read from the cache, and not every such endpoint does; 0 when this one does not, the store it read has no cache, or the cache has never been primed.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "X-GC-Cache-Refresh": {
+                "schema": {
+                  "description": "What bounds X-GC-Cache-Age-S. scheduled: the cache re-scans its store every X-GC-Cache-Refresh-Interval-S seconds. paused: the server has paused those re-scans while the city is suspended with no session running. failing: the cache's last re-scan of its store failed; it retries with backoff. rebuilding: the body is a response the server saved X-GC-Cache-Age-S seconds ago, served while it builds a fresh one. Omitted when the body was not read from a primed cache, except rebuilding: a saved /status response reports rebuilding whatever it was built from, and its X-GC-Cache-Refresh-Interval-S is then 0.",
+                  "enum": [
+                    "scheduled",
+                    "paused",
+                    "failing",
+                    "rebuilding"
+                  ],
+                  "type": "string"
+                }
+              },
+              "X-GC-Cache-Refresh-Interval-S": {
+                "schema": {
+                  "description": "Seconds between the scheduled re-scans of its store by the bead cache X-GC-Cache-Age-S describes (its current adaptive cadence). 0 when the body was not read from a primed cache.",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "X-GC-Index": {
+                "schema": {
+                  "description": "City event sequence captured before this response's state was read. Resume or block after it to observe every change made through this server that the body does not reflect; a change another process writes directly to the city's stores is reflected once this server applies its event.",
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          }
+        },
+        "summary": "Send mail as the caller's session (worker listener only)"
+      }
+    },
+    "/v0/city/{cityName}/worker/request-restart": {
+      "post": {
+        "description": "Runs `gc runtime request-restart` for the bearer's session, fenced to instance_token. Served only on the supervisor's worker listener ([supervisor] worker_port, default 8373), never on the main API listener, and only with the session's worker bearer: a missing, forged or stale bearer (its row gone, closed, or at another generation) is 401 worker-unauthorized.",
+        "operationId": "worker-request-restart",
+        "parameters": [
+          {
+            "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+            "in": "header",
+            "name": "X-GC-Request",
+            "required": true,
+            "schema": {
+              "description": "Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "City name.",
+            "in": "path",
+            "name": "cityName",
+            "required": true,
+            "schema": {
+              "description": "City name.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerInstanceTokenInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerOpBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          }
+        },
+        "summary": "Request a fresh restart of the caller's own session (worker listener only)"
+      }
+    },
+    "/v0/city/{cityName}/worker/self": {
+      "get": {
+        "description": "Reads the session row the bearer names: its identity, its generation, whether it is draining, and the controller's reconciler mode. Served only on the supervisor's worker listener ([supervisor] worker_port, default 8373), never on the main API listener, and only with the session's worker bearer: a missing, forged or stale bearer (its row gone, closed, or at another generation) is 401 worker-unauthorized.",
+        "operationId": "worker-self",
+        "parameters": [
+          {
+            "description": "City name.",
+            "in": "path",
+            "name": "cityName",
+            "required": true,
+            "schema": {
+              "description": "City name.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "description": "Required: Bearer \u003cworker bearer\u003e: the session's own credential, gcb1.\u003csession id\u003e.\u003cgeneration\u003e.\u003cmac\u003e, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerSelfBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-GC-Request-Id": {
+                "$ref": "#/components/headers/X-GC-Request-Id"
+              }
+            }
+          }
+        },
+        "summary": "Describe the caller's own session (worker listener only)"
       }
     },
     "/v0/city/{cityName}/workflow/{workflow_id}": {
