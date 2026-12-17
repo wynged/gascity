@@ -251,22 +251,22 @@ func (e ConversationMessagePolicyBodyWhen) Valid() bool {
 
 // Defines values for ConversationOpExecutor.
 const (
-	Lane      ConversationOpExecutor = "lane"
-	Legacy    ConversationOpExecutor = "legacy"
-	LegacyApi ConversationOpExecutor = "legacy:api"
-	LegacyCli ConversationOpExecutor = "legacy:cli"
+	ConversationOpExecutorLane      ConversationOpExecutor = "lane"
+	ConversationOpExecutorLegacy    ConversationOpExecutor = "legacy"
+	ConversationOpExecutorLegacyApi ConversationOpExecutor = "legacy:api"
+	ConversationOpExecutorLegacyCli ConversationOpExecutor = "legacy:cli"
 )
 
 // Valid indicates whether the value is a known member of the ConversationOpExecutor enum.
 func (e ConversationOpExecutor) Valid() bool {
 	switch e {
-	case Lane:
+	case ConversationOpExecutorLane:
 		return true
-	case Legacy:
+	case ConversationOpExecutorLegacy:
 		return true
-	case LegacyApi:
+	case ConversationOpExecutorLegacyApi:
 		return true
-	case LegacyCli:
+	case ConversationOpExecutorLegacyCli:
 		return true
 	default:
 		return false
@@ -1902,6 +1902,24 @@ func (e UsageBodySource) Valid() bool {
 	case LocalEstimate:
 		return true
 	case Unavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WorkerSelfBodyReconcilerMode.
+const (
+	WorkerSelfBodyReconcilerModeLegacy WorkerSelfBodyReconcilerMode = "legacy"
+	WorkerSelfBodyReconcilerModeV2     WorkerSelfBodyReconcilerMode = "v2"
+)
+
+// Valid indicates whether the value is a known member of the WorkerSelfBodyReconcilerMode enum.
+func (e WorkerSelfBodyReconcilerMode) Valid() bool {
+	switch e {
+	case WorkerSelfBodyReconcilerModeLegacy:
+		return true
+	case WorkerSelfBodyReconcilerModeV2:
 		return true
 	default:
 		return false
@@ -12401,6 +12419,60 @@ type WorkReadyBody struct {
 	Items *[]ReadyBead `json:"items"`
 }
 
+// WorkerClaimStampInputBody defines model for WorkerClaimStampInputBody.
+type WorkerClaimStampInputBody struct {
+	// BeadId The work bead the session now runs; empty clears the stamp.
+	BeadId string `json:"bead_id"`
+}
+
+// WorkerClaimStampOutputBody defines model for WorkerClaimStampOutputBody.
+type WorkerClaimStampOutputBody struct {
+	// BeadId The claim the row now records; empty when cleared.
+	BeadId string `json:"bead_id"`
+
+	// Changed False when the row already recorded this claim and nothing was written.
+	Changed bool `json:"changed"`
+
+	// SessionId The session whose row was stamped.
+	SessionId string `json:"session_id"`
+}
+
+// WorkerInstanceTokenInputBody defines model for WorkerInstanceTokenInputBody.
+type WorkerInstanceTokenInputBody struct {
+	// InstanceToken The caller's GC_INSTANCE_TOKEN. The operation runs only while the session row records it.
+	InstanceToken string `json:"instance_token"`
+}
+
+// WorkerMailSendInputBody defines model for WorkerMailSendInputBody.
+type WorkerMailSendInputBody struct {
+	// Body Message body.
+	Body *string `json:"body,omitempty"`
+
+	// Rig Rig name.
+	Rig *string `json:"rig,omitempty"`
+
+	// Subject Message subject.
+	Subject string `json:"subject"`
+
+	// To Recipient name.
+	To string `json:"to"`
+}
+
+// WorkerOpBody defines model for WorkerOpBody.
+type WorkerOpBody struct {
+	// Message The line the matching gc command prints.
+	Message string `json:"message"`
+
+	// SessionId The session the operation acted on.
+	SessionId string `json:"session_id"`
+
+	// Status acknowledged (drain-ack) or requested (request-restart).
+	Status string `json:"status"`
+
+	// Warnings Warnings the operation reported; the operation still took effect.
+	Warnings *[]string `json:"warnings,omitempty"`
+}
+
 // WorkerOperationEventPayload defines model for WorkerOperationEventPayload.
 type WorkerOperationEventPayload struct {
 	// AgentName Qualified agent identity (best-effort, absent if the session has no agent_name metadata or alias).
@@ -12456,6 +12528,30 @@ type WorkerOperationEventPayload struct {
 	// Unpriced True when tokens were observed but no price resolved (best-effort tri-state; absent = not evaluated).
 	Unpriced *bool `json:"unpriced,omitempty"`
 }
+
+// WorkerSelfBody defines model for WorkerSelfBody.
+type WorkerSelfBody struct {
+	// DrainPending The row says draining: the read gc hook --claim's drain fence makes.
+	DrainPending bool `json:"drain_pending"`
+
+	// Generation The row's generation, which the bearer is bound to.
+	Generation int64 `json:"generation"`
+
+	// ReconcilerMode The session reconciler the city's controller latched.
+	ReconcilerMode WorkerSelfBodyReconcilerMode `json:"reconciler_mode"`
+
+	// SessionId The session bead id the bearer names.
+	SessionId string `json:"session_id"`
+
+	// SessionName The session's runtime session name.
+	SessionName string `json:"session_name"`
+
+	// Template The session's agent template.
+	Template string `json:"template"`
+}
+
+// WorkerSelfBodyReconcilerMode The session reconciler the city's controller latched.
+type WorkerSelfBodyReconcilerMode string
 
 // WorkflowAttemptSummary defines model for WorkflowAttemptSummary.
 type WorkflowAttemptSummary struct {
@@ -13688,6 +13784,51 @@ type GetV0CityByCityNameWorkReadyParamsSort string
 // GetV0CityByCityNameWorkReadyParamsStatus defines parameters for GetV0CityByCityNameWorkReady.
 type GetV0CityByCityNameWorkReadyParamsStatus string
 
+// WorkerClaimStampParams defines parameters for WorkerClaimStamp.
+type WorkerClaimStampParams struct {
+	// XGCRequest Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+	XGCRequest string `json:"X-GC-Request"`
+
+	// Authorization Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+	Authorization *string `json:"Authorization,omitempty"`
+}
+
+// WorkerDrainAckParams defines parameters for WorkerDrainAck.
+type WorkerDrainAckParams struct {
+	// XGCRequest Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+	XGCRequest string `json:"X-GC-Request"`
+
+	// Authorization Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+	Authorization *string `json:"Authorization,omitempty"`
+}
+
+// WorkerSendMailParams defines parameters for WorkerSendMail.
+type WorkerSendMailParams struct {
+	// XGCRequest Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+	XGCRequest string `json:"X-GC-Request"`
+
+	// Authorization Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+	Authorization *string `json:"Authorization,omitempty"`
+
+	// IdempotencyKey Idempotency key for safe retries, scoped to the caller's session.
+	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
+// WorkerRequestRestartParams defines parameters for WorkerRequestRestart.
+type WorkerRequestRestartParams struct {
+	// XGCRequest Anti-CSRF header required on mutation requests. Any non-empty value is accepted; the header's presence is what the server checks.
+	XGCRequest string `json:"X-GC-Request"`
+
+	// Authorization Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+	Authorization *string `json:"Authorization,omitempty"`
+}
+
+// WorkerSelfParams defines parameters for WorkerSelf.
+type WorkerSelfParams struct {
+	// Authorization Required: Bearer <worker bearer>: the session's own credential, gcb1.<session id>.<generation>.<mac>, minted by the controller for the session's current incarnation (GC_WORKER_TOKEN in a box session). The route acts on that session alone. A request without it is 401 worker-unauthorized.
+	Authorization *string `json:"Authorization,omitempty"`
+}
+
 // DeleteV0CityByCityNameWorkflowByWorkflowIdParams defines parameters for DeleteV0CityByCityNameWorkflowByWorkflowId.
 type DeleteV0CityByCityNameWorkflowByWorkflowIdParams struct {
 	// ScopeKind Scope kind (city or rig).
@@ -13894,6 +14035,18 @@ type CreateSessionJSONRequestBody = SessionCreateBody
 
 // PostV0CityByCityNameSlingJSONRequestBody defines body for PostV0CityByCityNameSling for application/json ContentType.
 type PostV0CityByCityNameSlingJSONRequestBody = SlingInputBody
+
+// WorkerClaimStampJSONRequestBody defines body for WorkerClaimStamp for application/json ContentType.
+type WorkerClaimStampJSONRequestBody = WorkerClaimStampInputBody
+
+// WorkerDrainAckJSONRequestBody defines body for WorkerDrainAck for application/json ContentType.
+type WorkerDrainAckJSONRequestBody = WorkerInstanceTokenInputBody
+
+// WorkerSendMailJSONRequestBody defines body for WorkerSendMail for application/json ContentType.
+type WorkerSendMailJSONRequestBody = WorkerMailSendInputBody
+
+// WorkerRequestRestartJSONRequestBody defines body for WorkerRequestRestart for application/json ContentType.
+type WorkerRequestRestartJSONRequestBody = WorkerInstanceTokenInputBody
 
 // Getter for additional properties for SessionStopBody. Returns the specified
 // element and whether it was found
@@ -26344,6 +26497,29 @@ type ClientInterface interface {
 	// GetV0CityByCityNameWorkReady request
 	GetV0CityByCityNameWorkReady(ctx context.Context, cityName string, params *GetV0CityByCityNameWorkReadyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// WorkerClaimStampWithBody request with any body
+	WorkerClaimStampWithBody(ctx context.Context, cityName string, params *WorkerClaimStampParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	WorkerClaimStamp(ctx context.Context, cityName string, params *WorkerClaimStampParams, body WorkerClaimStampJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// WorkerDrainAckWithBody request with any body
+	WorkerDrainAckWithBody(ctx context.Context, cityName string, params *WorkerDrainAckParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	WorkerDrainAck(ctx context.Context, cityName string, params *WorkerDrainAckParams, body WorkerDrainAckJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// WorkerSendMailWithBody request with any body
+	WorkerSendMailWithBody(ctx context.Context, cityName string, params *WorkerSendMailParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	WorkerSendMail(ctx context.Context, cityName string, params *WorkerSendMailParams, body WorkerSendMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// WorkerRequestRestartWithBody request with any body
+	WorkerRequestRestartWithBody(ctx context.Context, cityName string, params *WorkerRequestRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	WorkerRequestRestart(ctx context.Context, cityName string, params *WorkerRequestRestartParams, body WorkerRequestRestartJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// WorkerSelf request
+	WorkerSelf(ctx context.Context, cityName string, params *WorkerSelfParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DeleteV0CityByCityNameWorkflowByWorkflowId request
 	DeleteV0CityByCityNameWorkflowByWorkflowId(ctx context.Context, cityName string, workflowId string, params *DeleteV0CityByCityNameWorkflowByWorkflowIdParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -28945,6 +29121,114 @@ func (c *Client) GetV0CityByCityNameWorkActiveStep(ctx context.Context, cityName
 
 func (c *Client) GetV0CityByCityNameWorkReady(ctx context.Context, cityName string, params *GetV0CityByCityNameWorkReadyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetV0CityByCityNameWorkReadyRequest(c.Server, cityName, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerClaimStampWithBody(ctx context.Context, cityName string, params *WorkerClaimStampParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerClaimStampRequestWithBody(c.Server, cityName, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerClaimStamp(ctx context.Context, cityName string, params *WorkerClaimStampParams, body WorkerClaimStampJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerClaimStampRequest(c.Server, cityName, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerDrainAckWithBody(ctx context.Context, cityName string, params *WorkerDrainAckParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerDrainAckRequestWithBody(c.Server, cityName, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerDrainAck(ctx context.Context, cityName string, params *WorkerDrainAckParams, body WorkerDrainAckJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerDrainAckRequest(c.Server, cityName, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerSendMailWithBody(ctx context.Context, cityName string, params *WorkerSendMailParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerSendMailRequestWithBody(c.Server, cityName, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerSendMail(ctx context.Context, cityName string, params *WorkerSendMailParams, body WorkerSendMailJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerSendMailRequest(c.Server, cityName, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerRequestRestartWithBody(ctx context.Context, cityName string, params *WorkerRequestRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerRequestRestartRequestWithBody(c.Server, cityName, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerRequestRestart(ctx context.Context, cityName string, params *WorkerRequestRestartParams, body WorkerRequestRestartJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerRequestRestartRequest(c.Server, cityName, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WorkerSelf(ctx context.Context, cityName string, params *WorkerSelfParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWorkerSelfRequest(c.Server, cityName, params)
 	if err != nil {
 		return nil, err
 	}
@@ -39974,6 +40258,350 @@ func NewGetV0CityByCityNameWorkReadyRequest(server string, cityName string, para
 	return req, nil
 }
 
+// NewWorkerClaimStampRequest calls the generic WorkerClaimStamp builder with application/json body
+func NewWorkerClaimStampRequest(server string, cityName string, params *WorkerClaimStampParams, body WorkerClaimStampJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewWorkerClaimStampRequestWithBody(server, cityName, params, "application/json", bodyReader)
+}
+
+// NewWorkerClaimStampRequestWithBody generates requests for WorkerClaimStamp with any type of body
+func NewWorkerClaimStampRequestWithBody(server string, cityName string, params *WorkerClaimStampParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/worker/claim-stamp", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("X-GC-Request", headerParam0)
+
+		if params.Authorization != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Authorization", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewWorkerDrainAckRequest calls the generic WorkerDrainAck builder with application/json body
+func NewWorkerDrainAckRequest(server string, cityName string, params *WorkerDrainAckParams, body WorkerDrainAckJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewWorkerDrainAckRequestWithBody(server, cityName, params, "application/json", bodyReader)
+}
+
+// NewWorkerDrainAckRequestWithBody generates requests for WorkerDrainAck with any type of body
+func NewWorkerDrainAckRequestWithBody(server string, cityName string, params *WorkerDrainAckParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/worker/drain-ack", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("X-GC-Request", headerParam0)
+
+		if params.Authorization != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Authorization", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewWorkerSendMailRequest calls the generic WorkerSendMail builder with application/json body
+func NewWorkerSendMailRequest(server string, cityName string, params *WorkerSendMailParams, body WorkerSendMailJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewWorkerSendMailRequestWithBody(server, cityName, params, "application/json", bodyReader)
+}
+
+// NewWorkerSendMailRequestWithBody generates requests for WorkerSendMail with any type of body
+func NewWorkerSendMailRequestWithBody(server string, cityName string, params *WorkerSendMailParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/worker/mail", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("X-GC-Request", headerParam0)
+
+		if params.Authorization != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Authorization", headerParam1)
+		}
+
+		if params.IdempotencyKey != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam2)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewWorkerRequestRestartRequest calls the generic WorkerRequestRestart builder with application/json body
+func NewWorkerRequestRestartRequest(server string, cityName string, params *WorkerRequestRestartParams, body WorkerRequestRestartJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewWorkerRequestRestartRequestWithBody(server, cityName, params, "application/json", bodyReader)
+}
+
+// NewWorkerRequestRestartRequestWithBody generates requests for WorkerRequestRestart with any type of body
+func NewWorkerRequestRestartRequestWithBody(server string, cityName string, params *WorkerRequestRestartParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/worker/request-restart", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-GC-Request", params.XGCRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("X-GC-Request", headerParam0)
+
+		if params.Authorization != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "Authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Authorization", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewWorkerSelfRequest generates requests for WorkerSelf
+func NewWorkerSelfRequest(server string, cityName string, params *WorkerSelfParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "cityName", cityName, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v0/city/%s/worker/self", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Authorization", *params.Authorization, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest generates requests for DeleteV0CityByCityNameWorkflowByWorkflowId
 func NewDeleteV0CityByCityNameWorkflowByWorkflowIdRequest(server string, cityName string, workflowId string, params *DeleteV0CityByCityNameWorkflowByWorkflowIdParams) (*http.Request, error) {
 	var err error
@@ -41095,6 +41723,29 @@ type ClientWithResponsesInterface interface {
 
 	// GetV0CityByCityNameWorkReadyWithResponse request
 	GetV0CityByCityNameWorkReadyWithResponse(ctx context.Context, cityName string, params *GetV0CityByCityNameWorkReadyParams, reqEditors ...RequestEditorFn) (*GetV0CityByCityNameWorkReadyResponse, error)
+
+	// WorkerClaimStampWithBodyWithResponse request with any body
+	WorkerClaimStampWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerClaimStampParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerClaimStampResponse, error)
+
+	WorkerClaimStampWithResponse(ctx context.Context, cityName string, params *WorkerClaimStampParams, body WorkerClaimStampJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerClaimStampResponse, error)
+
+	// WorkerDrainAckWithBodyWithResponse request with any body
+	WorkerDrainAckWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerDrainAckParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerDrainAckResponse, error)
+
+	WorkerDrainAckWithResponse(ctx context.Context, cityName string, params *WorkerDrainAckParams, body WorkerDrainAckJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerDrainAckResponse, error)
+
+	// WorkerSendMailWithBodyWithResponse request with any body
+	WorkerSendMailWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerSendMailParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerSendMailResponse, error)
+
+	WorkerSendMailWithResponse(ctx context.Context, cityName string, params *WorkerSendMailParams, body WorkerSendMailJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerSendMailResponse, error)
+
+	// WorkerRequestRestartWithBodyWithResponse request with any body
+	WorkerRequestRestartWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerRequestRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerRequestRestartResponse, error)
+
+	WorkerRequestRestartWithResponse(ctx context.Context, cityName string, params *WorkerRequestRestartParams, body WorkerRequestRestartJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerRequestRestartResponse, error)
+
+	// WorkerSelfWithResponse request
+	WorkerSelfWithResponse(ctx context.Context, cityName string, params *WorkerSelfParams, reqEditors ...RequestEditorFn) (*WorkerSelfResponse, error)
 
 	// DeleteV0CityByCityNameWorkflowByWorkflowIdWithResponse request
 	DeleteV0CityByCityNameWorkflowByWorkflowIdWithResponse(ctx context.Context, cityName string, workflowId string, params *DeleteV0CityByCityNameWorkflowByWorkflowIdParams, reqEditors ...RequestEditorFn) (*DeleteV0CityByCityNameWorkflowByWorkflowIdResponse, error)
@@ -45723,6 +46374,149 @@ func (r GetV0CityByCityNameWorkReadyResponse) StatusCode() int {
 	return 0
 }
 
+type WorkerClaimStampResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkerClaimStampOutputBody
+	ApplicationproblemJSON401 *ErrorModel
+	ApplicationproblemJSON403 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON409 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkerClaimStampResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkerClaimStampResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WorkerDrainAckResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkerOpBody
+	ApplicationproblemJSON401 *ErrorModel
+	ApplicationproblemJSON403 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON409 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkerDrainAckResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkerDrainAckResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WorkerSendMailResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *Message
+	ApplicationproblemJSON401 *ErrorModel
+	ApplicationproblemJSON403 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON409 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkerSendMailResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkerSendMailResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WorkerRequestRestartResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkerOpBody
+	ApplicationproblemJSON401 *ErrorModel
+	ApplicationproblemJSON403 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON409 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkerRequestRestartResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkerRequestRestartResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WorkerSelfResponse struct {
+	Body                      []byte
+	HTTPResponse              *http.Response
+	JSON200                   *WorkerSelfBody
+	ApplicationproblemJSON401 *ErrorModel
+	ApplicationproblemJSON404 *ErrorModel
+	ApplicationproblemJSON422 *ErrorModel
+	ApplicationproblemJSON500 *ErrorModel
+	ApplicationproblemJSON503 *ErrorModel
+}
+
+// Status returns HTTPResponse.Status
+func (r WorkerSelfResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WorkerSelfResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type DeleteV0CityByCityNameWorkflowByWorkflowIdResponse struct {
 	Body                      []byte
 	HTTPResponse              *http.Response
@@ -47763,6 +48557,83 @@ func (c *ClientWithResponses) GetV0CityByCityNameWorkReadyWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseGetV0CityByCityNameWorkReadyResponse(rsp)
+}
+
+// WorkerClaimStampWithBodyWithResponse request with arbitrary body returning *WorkerClaimStampResponse
+func (c *ClientWithResponses) WorkerClaimStampWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerClaimStampParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerClaimStampResponse, error) {
+	rsp, err := c.WorkerClaimStampWithBody(ctx, cityName, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerClaimStampResponse(rsp)
+}
+
+func (c *ClientWithResponses) WorkerClaimStampWithResponse(ctx context.Context, cityName string, params *WorkerClaimStampParams, body WorkerClaimStampJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerClaimStampResponse, error) {
+	rsp, err := c.WorkerClaimStamp(ctx, cityName, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerClaimStampResponse(rsp)
+}
+
+// WorkerDrainAckWithBodyWithResponse request with arbitrary body returning *WorkerDrainAckResponse
+func (c *ClientWithResponses) WorkerDrainAckWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerDrainAckParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerDrainAckResponse, error) {
+	rsp, err := c.WorkerDrainAckWithBody(ctx, cityName, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerDrainAckResponse(rsp)
+}
+
+func (c *ClientWithResponses) WorkerDrainAckWithResponse(ctx context.Context, cityName string, params *WorkerDrainAckParams, body WorkerDrainAckJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerDrainAckResponse, error) {
+	rsp, err := c.WorkerDrainAck(ctx, cityName, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerDrainAckResponse(rsp)
+}
+
+// WorkerSendMailWithBodyWithResponse request with arbitrary body returning *WorkerSendMailResponse
+func (c *ClientWithResponses) WorkerSendMailWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerSendMailParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerSendMailResponse, error) {
+	rsp, err := c.WorkerSendMailWithBody(ctx, cityName, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerSendMailResponse(rsp)
+}
+
+func (c *ClientWithResponses) WorkerSendMailWithResponse(ctx context.Context, cityName string, params *WorkerSendMailParams, body WorkerSendMailJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerSendMailResponse, error) {
+	rsp, err := c.WorkerSendMail(ctx, cityName, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerSendMailResponse(rsp)
+}
+
+// WorkerRequestRestartWithBodyWithResponse request with arbitrary body returning *WorkerRequestRestartResponse
+func (c *ClientWithResponses) WorkerRequestRestartWithBodyWithResponse(ctx context.Context, cityName string, params *WorkerRequestRestartParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WorkerRequestRestartResponse, error) {
+	rsp, err := c.WorkerRequestRestartWithBody(ctx, cityName, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerRequestRestartResponse(rsp)
+}
+
+func (c *ClientWithResponses) WorkerRequestRestartWithResponse(ctx context.Context, cityName string, params *WorkerRequestRestartParams, body WorkerRequestRestartJSONRequestBody, reqEditors ...RequestEditorFn) (*WorkerRequestRestartResponse, error) {
+	rsp, err := c.WorkerRequestRestart(ctx, cityName, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerRequestRestartResponse(rsp)
+}
+
+// WorkerSelfWithResponse request returning *WorkerSelfResponse
+func (c *ClientWithResponses) WorkerSelfWithResponse(ctx context.Context, cityName string, params *WorkerSelfParams, reqEditors ...RequestEditorFn) (*WorkerSelfResponse, error) {
+	rsp, err := c.WorkerSelf(ctx, cityName, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWorkerSelfResponse(rsp)
 }
 
 // DeleteV0CityByCityNameWorkflowByWorkflowIdWithResponse request returning *DeleteV0CityByCityNameWorkflowByWorkflowIdResponse
@@ -58409,6 +59280,367 @@ func ParseGetV0CityByCityNameWorkReadyResponse(rsp *http.Response) (*GetV0CityBy
 			return nil, err
 		}
 		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkerClaimStampResponse parses an HTTP response from a WorkerClaimStampWithResponse call
+func ParseWorkerClaimStampResponse(rsp *http.Response) (*WorkerClaimStampResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkerClaimStampResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkerClaimStampOutputBody
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkerDrainAckResponse parses an HTTP response from a WorkerDrainAckWithResponse call
+func ParseWorkerDrainAckResponse(rsp *http.Response) (*WorkerDrainAckResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkerDrainAckResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkerOpBody
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkerSendMailResponse parses an HTTP response from a WorkerSendMailWithResponse call
+func ParseWorkerSendMailResponse(rsp *http.Response) (*WorkerSendMailResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkerSendMailResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Message
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkerRequestRestartResponse parses an HTTP response from a WorkerRequestRestartWithResponse call
+func ParseWorkerRequestRestartResponse(rsp *http.Response) (*WorkerRequestRestartResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkerRequestRestartResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkerOpBody
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWorkerSelfResponse parses an HTTP response from a WorkerSelfWithResponse call
+func ParseWorkerSelfResponse(rsp *http.Response) (*WorkerSelfResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WorkerSelfResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest WorkerSelfBody
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorModel
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest ErrorModel

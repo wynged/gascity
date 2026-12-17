@@ -69,6 +69,24 @@ and other API edits wait out those bounded stalls.
 a sanctioned bypass of the worker boundary. Do not add others; see
 `internal/worker/AGENTS.md`.
 
+## Worker listener
+
+The supervisor serves `/v0/city/{cityName}/worker/*` (`worker_routes.go`) on
+a second listener of its own (`SupervisorMux.WorkerHandler`; `[supervisor]
+worker_port`, default 8373, `worker_bind`, default 127.0.0.1), which serves
+nothing else, and the main listener answers those routes 404
+(`refuseWorkerRoutes` in `Handler`). Loopback grants nothing there: every
+request is admitted by the session's worker bearer alone
+(`workerbearer.Verify` over the city key at `<city>/.gc/connect/key`, then
+the row it names open and at the bearer's generation), and each handler acts
+on that session's row only, never one a body or path names. The
+worker listener carries no Host, CORS, read-auth or write-auth gate, and the
+read-only posture of the main listener does not apply to its routes. The
+drain-ack and restart request run the controller's own code through the
+`WorkerSessionHost` State extension (cmd/gc `api_state_worker.go`), never a
+copy of it here. A new worker route keeps all of this: worker listener only,
+bearer first, the bearer's row only.
+
 ## Dashboard and API-schema gates
 
 - `make dashboard-check` passes for any change touching `internal/api/`,
