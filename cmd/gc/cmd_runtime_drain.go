@@ -42,6 +42,12 @@ type drainOps interface {
 // providerDrainOps implements drainOps using runtime.Provider metadata.
 type providerDrainOps struct {
 	sp runtime.Provider
+	// requesterStamp, when set, is the incarnation stamp setDrainAck binds
+	// the ack to (drainAckRequesterInstanceTokenKey), in place of the one the
+	// acking pane's own environment proves (drainAckRequesterInstanceToken):
+	// the controller acking for a box session over the worker route, whose
+	// process environment is not the session's.
+	requesterStamp func(sessionName string) string
 }
 
 type runtimeDrainCheckJSON struct {
@@ -121,7 +127,11 @@ func (o *providerDrainOps) setDrainAck(sessionName string) error {
 	// microseconds ago, which is the one verdict that must never be minted by
 	// accident. Stamp-first, the only stamp state a source-keyed reader can
 	// observe is this ack's own: its digest, or empty and therefore unprovable.
-	requesterInstanceToken := drainAckRequesterInstanceToken(sessionName)
+	stamp := o.requesterStamp
+	if stamp == nil {
+		stamp = drainAckRequesterInstanceToken
+	}
+	requesterInstanceToken := stamp(sessionName)
 	writeErrs := []error{
 		o.sp.RemoveMeta(sessionName, reconcilerDrainAckReasonKey),
 		o.sp.RemoveMeta(sessionName, reconcilerDrainAckGenerationKey),
@@ -957,15 +967,56 @@ func runtimeDrainAck(dops drainOps, target sessionRuntimeTarget, operator bool, 
 		fmt.Fprintf(stderr, "gc runtime drain-ack: %s\n", drainAckOwnOperator) //nolint:errcheck // best-effort stderr
 		return drainAckRefused
 	}
-	cfg, strict := drainAckCityMode(target.cityPath)
-	if !strict {
-		return doRuntimeDrainAck(dops, target.cityPath, target.display, target.sessionName, target.sessionID, caller, jsonOutput, stdout, stderr)
+	return drainAckThrough(cliDrainAckSite(), dops, target, caller, jsonOutput, stdout, stderr)
+}
+
+// drainAckSite is what a drain-ack reads and writes through beyond its
+// drainOps: the city's mode, the session row, the held-claim release and the
+// controller poke. The CLI's (cliDrainAckSite) opens the city from disk and
+// signals the controller socket; the controller's worker route
+// (controllerState.WorkerDrainAck) hands its own stores, its latched mode and
+// its in-process wake, so both run one drain-ack (drainAckThrough).
+type drainAckSite struct {
+	// mode reports the city's config and whether it runs v2 (drainAckCityMode).
+	mode func(cityPath string) (*config.City, bool)
+	// checkRow is the v2 ack's incarnation check on the target's row
+	// (checkDrainAckRow over drainAckOpenSessionRow's row): the row CAS to
+	// commit, or the refusal.
+	checkRow func(cityPath string, cfg *config.City, sessionName, sessionID string, operator bool, envToken string) (func() error, error)
+	// release gives back the seat's unexecuted claims, or returns why the
+	// ack is refused (drainAckReleaseHeldClaims).
+	release func(cityPath, sessionName string, caller drainAckCaller, stderr io.Writer) string
+	// poke signals the controller (drainAckPokeController).
+	poke func(cityPath string, key reconcilekey.Key) error
+}
+
+// cliDrainAckSite is a one-shot command's drain-ack site, over the package's
+// test seams as they are when it is called.
+func cliDrainAckSite() drainAckSite {
+	return drainAckSite{mode: drainAckCityMode, checkRow: checkOpenedDrainAckRow, release: drainAckReleaseHeldClaims, poke: drainAckPokeController}
+}
+
+// checkOpenedDrainAckRow opens the target's row (drainAckOpenSessionRow)
+// and checks it (checkDrainAckRow).
+func checkOpenedDrainAckRow(cityPath string, cfg *config.City, sessionName, sessionID string, operator bool, envToken string) (func() error, error) {
+	store, id, err := drainAckOpenSessionRow(cityPath, cfg, sessionName, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	commit, code := checkDrainAckRowAt(target.cityPath, cfg, target.sessionName, target.sessionID, operator, envToken, stderr)
+	return checkDrainAckRow(store, id, operator, envToken, time.Now())
+}
+
+// drainAckThrough is runtimeDrainAck after the caller is settled, through site.
+func drainAckThrough(site drainAckSite, dops drainOps, target sessionRuntimeTarget, caller drainAckCaller, jsonOutput bool, stdout, stderr io.Writer) int {
+	cfg, strict := site.mode(target.cityPath)
+	if !strict {
+		return doRuntimeDrainAckWith(site, dops, target.cityPath, target.display, target.sessionName, target.sessionID, caller, jsonOutput, stdout, stderr)
+	}
+	commit, code := checkDrainAckRowWith(site, target.cityPath, cfg, target.sessionName, target.sessionID, caller.operator, caller.token, stderr)
 	if code != 0 {
 		return code
 	}
-	if refusal := drainAckReleaseHeldClaims(target.cityPath, target.sessionName, caller, stderr); refusal != "" {
+	if refusal := site.release(target.cityPath, target.sessionName, caller, stderr); refusal != "" {
 		fmt.Fprintf(stderr, "gc runtime drain-ack: %s\n", refusal) //nolint:errcheck // best-effort stderr
 		return drainAckRefused
 	}
@@ -975,7 +1026,7 @@ func runtimeDrainAck(dops drainOps, target sessionRuntimeTarget, operator bool, 
 			return drainAckRefused
 		}
 	}
-	return finishRuntimeDrainAck(rowAckedDrainOps{drainOps: dops, stderr: stderr}, target.cityPath, target.display, target.sessionName, target.sessionID, jsonOutput, stdout, stderr)
+	return finishRuntimeDrainAckWith(site, rowAckedDrainOps{drainOps: dops, stderr: stderr}, target.cityPath, target.display, target.sessionName, target.sessionID, jsonOutput, stdout, stderr)
 }
 
 // ---------------------------------------------------------------------------
@@ -1126,9 +1177,23 @@ func doRuntimeRequestRestart(r rowFirstRestart, rec events.Recorder, stdout io.W
 		return 0
 	}
 	defer r.ops.end()
-	if err := r.recordRestart(); err != nil {
+	notice, err := recordRuntimeRestartRequest(r, rec)
+	if err != nil {
 		fmt.Fprintf(r.stderr, "%s: %s\n", r.verb, r.notRecorded(err)) //nolint:errcheck // best-effort stderr
 		return 1
+	}
+	fmt.Fprint(stdout, restartRequestedLine(notice)) //nolint:errcheck // best-effort stdout
+	return 0
+}
+
+// recordRuntimeRestartRequest records the restart request row first (SG-3),
+// then emits session.draining and pokes the controller. It returns the
+// row write's error with nothing else done, else what the poke learned. The
+// worker route's restart request (controllerState.WorkerRequestRestart) runs
+// it too.
+func recordRuntimeRestartRequest(r rowFirstRestart, rec events.Recorder) (restartNotice, error) {
+	if err := r.recordRestart(); err != nil {
+		return restartUnnotified, err
 	}
 	rec.Record(events.Event{
 		Type:    events.SessionDraining,
@@ -1136,15 +1201,19 @@ func doRuntimeRequestRestart(r rowFirstRestart, rec events.Recorder, stdout io.W
 		Subject: r.display,
 		Message: "restart requested by session",
 	})
-	switch r.notifyController() {
+	return r.notifyController(), nil
+}
+
+// restartRequestedLine is the line a recorded restart request prints.
+func restartRequestedLine(notice restartNotice) string {
+	switch notice {
 	case restartNotified:
-		fmt.Fprint(stdout, "Restart requested; controller notified for immediate reconcile.\n") //nolint:errcheck // best-effort stdout
+		return "Restart requested; controller notified for immediate reconcile.\n"
 	case restartRemote:
-		fmt.Fprint(stdout, "Restart requested; the remote controller restarts this session at its next reconcile.\n") //nolint:errcheck // best-effort stdout
+		return "Restart requested; the remote controller restarts this session at its next reconcile.\n"
 	default:
-		fmt.Fprint(stdout, "Restart requested; the controller restarts this session at its next pass.\n") //nolint:errcheck // best-effort stdout
+		return "Restart requested; the controller restarts this session at its next pass.\n"
 	}
-	return 0
 }
 
 // restartFlagNotApplicable reports whether err is a worker site's guard
@@ -1306,6 +1375,13 @@ func releaseUnexecutedClaimsForSessionStore(
 	if !ok {
 		return ""
 	}
+	return releaseDrainAckSeat(legs, sessionBead, caller, stderr)
+}
+
+// releaseDrainAckSeat is the held-claim release over a resolved seat: the
+// --operator self-ack refusal, then the release, refusing a seat's own ack
+// while it holds started work.
+func releaseDrainAckSeat(legs WorkLegs, sessionBead beads.Bead, caller drainAckCaller, stderr io.Writer) string {
 	if caller.operator && caller.names(sessionBead) {
 		return drainAckOwnOperator
 	}
@@ -1359,16 +1435,26 @@ const drainAckReleaseBudget = 15 * time.Second
 // window in which the session dies still holding exactly the claim this release
 // exists to clear.
 func doRuntimeDrainAck(dops drainOps, cityPath, targetName, sn, sessionID string, caller drainAckCaller, jsonOutput bool, stdout, stderr io.Writer) int {
-	if refusal := drainAckReleaseHeldClaims(cityPath, sn, caller, stderr); refusal != "" {
+	return doRuntimeDrainAckWith(cliDrainAckSite(), dops, cityPath, targetName, sn, sessionID, caller, jsonOutput, stdout, stderr)
+}
+
+// doRuntimeDrainAckWith is doRuntimeDrainAck through site.
+func doRuntimeDrainAckWith(site drainAckSite, dops drainOps, cityPath, targetName, sn, sessionID string, caller drainAckCaller, jsonOutput bool, stdout, stderr io.Writer) int {
+	if refusal := site.release(cityPath, sn, caller, stderr); refusal != "" {
 		fmt.Fprintf(stderr, "gc runtime drain-ack: %s\n", refusal) //nolint:errcheck // best-effort stderr
 		return drainAckRefused
 	}
-	return finishRuntimeDrainAck(persistedAckDrainOps{drainOps: dops}, cityPath, targetName, sn, sessionID, jsonOutput, stdout, stderr)
+	return finishRuntimeDrainAckWith(site, persistedAckDrainOps{drainOps: dops}, cityPath, targetName, sn, sessionID, jsonOutput, stdout, stderr)
 }
 
 // finishRuntimeDrainAck is the ack after the release: the env flag, the poke
 // and the report.
 func finishRuntimeDrainAck(dops drainOps, cityPath, targetName, sn, sessionID string, jsonOutput bool, stdout, stderr io.Writer) int {
+	return finishRuntimeDrainAckWith(cliDrainAckSite(), dops, cityPath, targetName, sn, sessionID, jsonOutput, stdout, stderr)
+}
+
+// finishRuntimeDrainAckWith is finishRuntimeDrainAck through site.
+func finishRuntimeDrainAckWith(site drainAckSite, dops drainOps, cityPath, targetName, sn, sessionID string, jsonOutput bool, stdout, stderr io.Writer) int {
 	if err := dops.setDrainAck(sn); err != nil {
 		if !runtime.OnlyMetadataNotMirrored(err) {
 			fmt.Fprintf(stderr, "gc runtime drain-ack: %v\n", err) //nolint:errcheck // best-effort stderr
@@ -1378,7 +1464,7 @@ func finishRuntimeDrainAck(dops drainOps, cityPath, targetName, sn, sessionID st
 		fmt.Fprintf(stderr, "gc runtime drain-ack: warning: %v\n", err) //nolint:errcheck // best-effort stderr
 	}
 	workerSite := false
-	if err := drainAckPokeController(cityPath, reconcilekey.SessionRef(sessionID, sn)); err != nil {
+	if err := site.poke(cityPath, reconcilekey.SessionRef(sessionID, sn)); err != nil {
 		if workerSite = noteWorkerSitePoke(stderr, "gc runtime drain-ack", err); !workerSite {
 			fmt.Fprintf(stderr, "gc runtime drain-ack: warning: poke failed: %v\n", err) //nolint:errcheck // best-effort stderr
 		}
@@ -1539,11 +1625,12 @@ var controllerLatchedReconcilerMode = func(cityPath string, cfg *config.City) (r
 // boot on such a store, C0.7); otherwise drainAckRefused. The pane's token is
 // compared in process and never leaves it.
 func checkDrainAckRowAt(cityPath string, cfg *config.City, sessionName, sessionID string, operator bool, envToken string, stderr io.Writer) (func() error, int) {
-	store, id, err := drainAckOpenSessionRow(cityPath, cfg, sessionName, sessionID)
-	var commit func() error
-	if err == nil {
-		commit, err = checkDrainAckRow(store, id, operator, envToken, time.Now())
-	}
+	return checkDrainAckRowWith(cliDrainAckSite(), cityPath, cfg, sessionName, sessionID, operator, envToken, stderr)
+}
+
+// checkDrainAckRowWith is checkDrainAckRowAt through site.
+func checkDrainAckRowWith(site drainAckSite, cityPath string, cfg *config.City, sessionName, sessionID string, operator bool, envToken string, stderr io.Writer) (func() error, int) {
+	commit, err := site.checkRow(cityPath, cfg, sessionName, sessionID, operator, envToken)
 	switch {
 	case errors.Is(err, errDrainAckRowUnfenced):
 		fmt.Fprintf(stderr, "gc runtime drain-ack: warning: %v\n", err) //nolint:errcheck // best-effort stderr
