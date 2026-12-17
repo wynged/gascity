@@ -137,7 +137,8 @@ func TestRunStage1SkipsIneligibleRuntimes(t *testing.T) {
 	}{
 		{"k8s city session", "k8s", ""},
 		{"tmux city + acp agent", "tmux", "acp"},
-		{"hybrid city session", "hybrid", ""},
+		// Note: hybrid is stage-1 eligible through its local tmux backend.
+		// See TestRunStage1HybridCityMaterializes.
 		// Note: subprocess is STAGE-1 eligible (host scope root is
 		// reachable) even though it's not stage-2 eligible (no
 		// PreStart execution). See TestRunStage1SubprocessEligible.
@@ -167,6 +168,37 @@ func TestRunStage1SkipsIneligibleRuntimes(t *testing.T) {
 				t.Errorf("ineligible runtime materialized skill; sink exists at %q", filepath.Join(cityPath, ".claude", "skills", "plan"))
 			}
 		})
+	}
+}
+
+// TestRunStage1HybridCityMaterializes pins gs-acp: a city on the hybrid
+// runtime still materializes stage-1 skills at the scope root, which its
+// local tmux sessions read. Before, hybrid reported no host capabilities and
+// every local seat lost its skills.
+func TestRunStage1HybridCityMaterializes(t *testing.T) {
+	clearGCEnv(t)
+	cityPath := t.TempDir()
+	t.Setenv("GC_HOME", t.TempDir())
+	writeSkillSource(t, filepath.Join(cityPath, "skills", "plan"))
+
+	cfg := &config.City{
+		PackSkillsDir: filepath.Join(cityPath, "skills"),
+		Session: config.SessionConfig{
+			Provider:       "hybrid",
+			RemoteMatch:    "--hill-",
+			RemoteProvider: "ssh:hill",
+		},
+		Agents: []config.Agent{
+			{Name: "x", Scope: "city", Provider: "claude"},
+		},
+	}
+
+	var stderr bytes.Buffer
+	if err := runStage1SkillMaterialization(cityPath, cfg, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(cityPath, ".claude", "skills", "plan")); err != nil {
+		t.Errorf("hybrid city: stage-1 sink missing: %v (stderr: %s)", err, stderr.String())
 	}
 }
 

@@ -32,7 +32,11 @@ func TestIsStage2EligibleSession(t *testing.T) {
 		{"subprocess ineligible (no PreStart execution)", "subprocess", "", false},
 		{"k8s ineligible", "k8s", "", false},
 		{"acp city ineligible", "acp", "", false},
-		{"hybrid ineligible", "hybrid", "", false},
+		// With no session name (an agent-level view), hybrid reports its
+		// local tmux leg; TestMaterializationRuntimeHybridPerSession covers
+		// the per-session legs.
+		{"hybrid without a session → local tmux leg (eligible)", "hybrid", "", true},
+		{"hybrid + acp agent → ineligible", "hybrid", "acp", false},
 		{"exec prefix ineligible", "exec:./run.sh", "", false},
 		{"fake ineligible", "fake", "", false},
 		{"tmux + acp agent → ineligible", "tmux", "acp", false},
@@ -42,7 +46,7 @@ func TestIsStage2EligibleSession(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			agent := &config.Agent{Session: c.agentSession}
-			got := isStage2EligibleSession(materializationRuntimeFor(nil, "city", "/city", c.cityProvider), agent)
+			got := isStage2EligibleSession(materializationRuntimeFor(nil, "city", "/city", c.cityProvider, ""), agent)
 			if got != c.wantEligible {
 				t.Fatalf("isStage2EligibleSession(%q, %q) = %v, want %v",
 					c.cityProvider, c.agentSession, got, c.wantEligible)
@@ -66,7 +70,7 @@ func TestCanStage1Materialize(t *testing.T) {
 		{"tmux + acp agent → ineligible", "tmux", "acp", false},
 		{"k8s ineligible", "k8s", "", false},
 		{"acp city ineligible", "acp", "", false},
-		{"hybrid ineligible", "hybrid", "", false},
+		{"hybrid without a session → local tmux leg (eligible)", "hybrid", "", true},
 		{"ssh ineligible", "ssh:host", "", false},
 		{"exec prefix ineligible (no host capability source yet)", "exec:./run.sh", "", false},
 		{"fake ineligible", "fake", "", false},
@@ -76,12 +80,61 @@ func TestCanStage1Materialize(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			agent := &config.Agent{Session: c.agentSession}
-			got := canStage1Materialize(materializationRuntimeFor(nil, "city", "/city", c.cityProvider), agent)
+			got := canStage1Materialize(materializationRuntimeFor(nil, "city", "/city", c.cityProvider, ""), agent)
 			if got != c.wantEligible {
 				t.Fatalf("canStage1Materialize(%q, %q) = %v, want %v",
 					c.cityProvider, c.agentSession, got, c.wantEligible)
 			}
 		})
+	}
+}
+
+// TestMaterializationRuntimeHybridPerSession pins gs-acp: under the hybrid
+// runtime the skill/MCP gates read the capabilities of the backend that runs
+// the session, so a local seat keeps stage-1 and stage-2 materialization and a
+// seat routed to the remote backend gets neither. Session-agnostic views (the
+// stage-1 supervisor pass, which writes on the controller's host) read the
+// local leg, the only one that reads those host files.
+func TestMaterializationRuntimeHybridPerSession(t *testing.T) {
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "")
+	cfg := &config.City{Session: config.SessionConfig{
+		Provider:       "hybrid",
+		RemoteMatch:    "--hill-",
+		RemoteProvider: "ssh:hill",
+	}}
+	cases := []struct {
+		name       string
+		session    string
+		wantStage1 bool
+		wantStage2 bool
+	}{
+		{"local session", "esp--weaver-1", true, true},
+		{"remote session", "esp--hill-weaver-1", false, false},
+		{"no session: local leg", "", true, true},
+	}
+	agent := &config.Agent{}
+	for _, c := range cases {
+		rt := materializationRuntimeFor(cfg, "city", "/city", "hybrid", c.session)
+		if got := canStage1Materialize(rt, agent); got != c.wantStage1 {
+			t.Errorf("%s: canStage1Materialize = %v, want %v", c.name, got, c.wantStage1)
+		}
+		if got := isStage2EligibleSession(rt, agent); got != c.wantStage2 {
+			t.Errorf("%s: isStage2EligibleSession = %v, want %v", c.name, got, c.wantStage2)
+		}
+	}
+
+	// A remote backend that reports host capabilities keeps them: the gate
+	// reads the leg's registration, not a hybrid-wide answer.
+	k8s := &config.City{Session: config.SessionConfig{Provider: "hybrid", RemoteMatch: "--pod-"}}
+	if rt := materializationRuntimeFor(k8s, "city", "/city", "hybrid", "esp--pod-1"); canStage1Materialize(rt, agent) {
+		t.Errorf("k8s remote leg: canStage1Materialize = true, want false")
+	}
+
+	// GC_HYBRID_REMOTE_MATCH overrides remote_match here exactly as it does
+	// for the provider's routing.
+	t.Setenv("GC_HYBRID_REMOTE_MATCH", "--weaver-")
+	if rt := materializationRuntimeFor(cfg, "city", "/city", "hybrid", "esp--weaver-1"); isStage2EligibleSession(rt, agent) {
+		t.Errorf("env override: session routed remote by GC_HYBRID_REMOTE_MATCH still stage-2 eligible")
 	}
 }
 
@@ -149,14 +202,14 @@ func TestMaterializationGateLegacyNamesPassByCapability(t *testing.T) {
 	t.Parallel()
 	agent := &config.Agent{}
 	for name := range legacyStage1RuntimeNames {
-		rt := materializationRuntimeFor(nil, "city", "/city", name)
+		rt := materializationRuntimeFor(nil, "city", "/city", name, "")
 		rt.name = "capability-only"
 		if !canStage1Materialize(rt, agent) {
 			t.Errorf("legacy stage-1 runtime %q does not pass on capability alone (host = %+v)", name, rt.host)
 		}
 	}
 	for name := range legacyStage2RuntimeNames {
-		rt := materializationRuntimeFor(nil, "city", "/city", name)
+		rt := materializationRuntimeFor(nil, "city", "/city", name, "")
 		rt.name = "capability-only"
 		if !isStage2EligibleSession(rt, agent) {
 			t.Errorf("legacy stage-2 runtime %q does not pass on capability alone (host = %+v)", name, rt.host)
@@ -178,7 +231,7 @@ func TestMaterializationRuntimeForPackRuntimeReadsItsCapabilities(t *testing.T) 
 	}}
 	agent := &config.Agent{}
 	for _, name := range []string{"pack-rt", "exec:/opt/bin/gc-session"} {
-		rt := materializationRuntimeFor(cfg, "city", "/city", name)
+		rt := materializationRuntimeFor(cfg, "city", "/city", name, "")
 		if !canStage1Materialize(rt, agent) || !isStage2EligibleSession(rt, agent) {
 			t.Errorf("runtime %q with host capabilities did not pass the gates (host = %+v)", name, rt.host)
 		}

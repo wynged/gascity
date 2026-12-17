@@ -22,8 +22,9 @@ import (
 // — broader than the stage-2 "runtime executes host-side PreStart"
 // gate. tmux and subprocess are both eligible (both read files from
 // the host). k8s and acp are not (k8s pods don't share the scope
-// root; acp runs in-process and doesn't read from it). Hybrid is
-// per-session-routed; conservatively ineligible until v0.15.2.
+// root; acp runs in-process and doesn't read from it). Hybrid reads
+// as its local tmux backend: those sessions read the scope root, and a
+// session routed to the remote backend never sees the host files.
 //
 // Catalog load happens once per scope per call and feeds every
 // agent's materialization in this tick. Per-agent errors

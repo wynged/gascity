@@ -87,6 +87,7 @@ func TestResolveTemplateSkillsIntegration(t *testing.T) {
 	cases := []struct {
 		name               string
 		sessionProvider    string
+		remoteMatch        string // GC_HYBRID_REMOTE_MATCH for a hybrid session
 		agent              *config.Agent
 		wantSkillsKey      bool // expect FPExtra["skills:plan"] populated
 		wantMaterializeCmd bool // expect PreStart ends with materialize-skills invocation
@@ -144,11 +145,40 @@ func TestResolveTemplateSkillsIntegration(t *testing.T) {
 			wantSkillsKey:      false,
 			wantMaterializeCmd: false,
 		},
+		{
+			// gs-acp: a hybrid session routed to local tmux materializes
+			// exactly as a tmux one does.
+			name:            "hybrid local session + workdir != scope root",
+			sessionProvider: "hybrid",
+			remoteMatch:     "--hill-",
+			agent: &config.Agent{
+				Name:     "polecat",
+				Scope:    "city",
+				Provider: "claude",
+				WorkDir:  ".gc/worktrees/polecat-1",
+			},
+			wantSkillsKey:      true,
+			wantMaterializeCmd: true,
+		},
+		{
+			name:            "hybrid remote session ineligible",
+			sessionProvider: "hybrid",
+			remoteMatch:     "polecat",
+			agent: &config.Agent{
+				Name:     "polecat",
+				Scope:    "city",
+				Provider: "claude",
+				WorkDir:  ".gc/worktrees/polecat-1",
+			},
+			wantSkillsKey:      false,
+			wantMaterializeCmd: false,
+		},
 	}
 
 	for _, c := range cases {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GC_HYBRID_REMOTE_MATCH", c.remoteMatch)
 			params := makeParams(c.sessionProvider)
 			tp, err := resolveTemplate(params, c.agent, c.agent.QualifiedName(), nil)
 			if err != nil {
