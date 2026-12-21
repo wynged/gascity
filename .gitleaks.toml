@@ -1,0 +1,12 @@
+# Fork-local gitleaks config (wynged/gascity). Read by wynged's weekly
+# bin/dep-scan.py, which runs `gitleaks git` in the local-integration
+# checkout. Keeps gitleaks' default rules; allows only exact, known-fake
+# test values. Never add a `paths` entry: in gitleaks 8.30 it skips the
+# whole file, real secrets included.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up worker bearer in internal/runtime/ssh/worker_env_test.go (gs-890)"
+regexes = ['''^gcb1\.gs-abc\.7\.SECRETMAC$''']
