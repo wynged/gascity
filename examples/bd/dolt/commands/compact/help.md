@@ -191,28 +191,30 @@ longer belongs offline: follow the Recovery Procedure in
 `DOLT_GC` also collects `dolt_ignore`d tables (mail, wisps) that no retention
 policy protects, so a GC that runs while a session is writing can lose that
 data. Before every `CALL DOLT_GC`, the full GC after a flatten, `--gc-only`,
-pending-GC retries, and bare GC, compact asks the server how many sessions are
-connected to the database
-(`SELECT COUNT(*) FROM information_schema.processlist WHERE db = '<db>'`; the
-probe's own connection is not counted) and acts on the answer:
+pending-GC retries, and bare GC, compact asks the server how many active
+sessions are executing a statement on the database
+(`SELECT COUNT(*) FROM information_schema.processlist WHERE db = '<db>' AND command != 'Sleep'`;
+the probe's own connection is not counted, and idle `Sleep` connections such as
+the supervisor's pooled sockets do not block GC) and acts on the answer:
 
-- No sessions: the GC runs.
-- One or more sessions: the GC is skipped and the log says so. A bare GC skip
-  is routine and exits 0. A skipped full GC counts as a failed database (exit
-  non-zero), and after a flatten it leaves the pending-GC marker, so the next
-  run retries. The pending-GC marker it leaves keeps its usual reason
-  (`flatten succeeded but full GC failed`); the compactor log line naming the
-  live sessions says the GC was skipped, not failed.
-- The probe fails, times out, or returns a non-number: the GC is skipped,
-  because a database that cannot be confirmed quiescent is treated as busy.
+- No active sessions: the GC runs.
+- One or more active sessions: the GC is skipped and the log says so. In
+  scheduled compaction and bare-GC runs, the skip is a routine hold — the run
+  exits 0 (when nothing else failed), writes an `order.skipped` (`skipped` or
+  `partial`) outcome declaration for `mol-dog-compactor`, and keeps or writes
+  the pending-GC marker so the next run retries. An operator-requested
+  `--gc-only` reclaim exits non-zero when skipped.
+- The probe fails, times out, or returns a non-number: the GC is skipped and
+  counted as a failure (exit non-zero), because a database that cannot be
+  confirmed quiescent is treated as busy.
 
-Any connected session blocks the GC, not only one with a write in flight.
 `--force` overrides both skips.
 
-The check is a point in time, not a lock: a session can connect between the
-probe and the GC that follows. Nothing closes that window. The 2-hour retry
-cadence only gives a busy database another chance to be seen idle; it does not
-shorten the gap between the probe and the GC.
+The check is a point in time, not a lock: a session can start a statement
+between the probe and the GC that follows, and Dolt's processlist reports
+`Sleep` for a client paused between statements. The 2-hour retry cadence gives
+a busy database another chance to be seen quiet; it does not close the window
+between the probe and the GC.
 
 ## Live-database gate
 

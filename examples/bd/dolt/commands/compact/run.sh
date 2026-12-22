@@ -197,8 +197,8 @@ set -eu
 #   --only-db <name>   restrict to the named database (repeatable, a repeat is
 #                      ignored; augments GC_DOLT_COMPACT_ONLY_DBS).
 #   --dry-run          print intended actions without mutating Dolt.
-#   --force            run CALL DOLT_GC even on a database with live sessions
-#                      connected, or when the live-session probe fails (see
+#   --force            run CALL DOLT_GC even on a database with active live
+#                      sessions, or when the live-session probe fails (see
 #                      gc_live_session_gate). Deliberate operator use only.
 #   --skip-fetch       bypass CALL DOLT_FETCH for every database (sets
 #                      GC_DOLT_COMPACT_SKIP_FETCH=1) — opt-out for cities whose
@@ -392,8 +392,11 @@ only_dbs="${GC_DOLT_COMPACT_ONLY_DBS:-}"
 pending_gc_recovery_only=0
 disk_critical=0
 disk_critical_reason=""
-disk_held_scopes=""
+disk_hold_seen=0
+live_session_hold_seen=0
+order_held_scopes=""
 compact_gc_ran=0
+compact_flatten_ran=0
 recovery_marker_gone_hold="pending-GC marker disappeared, recovery-only run held other work"
 bare_gc_input="${GC_DOLT_COMPACT_BARE_GC:-}"
 skip_fetch_input="${GC_DOLT_COMPACT_SKIP_FETCH:-}"
@@ -2724,11 +2727,17 @@ live_gate_fail() {
   return 0
 }
 
-# live_session_count DB — prints how many sessions are connected to DB. The
-# probe selects no database (no --use-db), so its own connection is not counted
-# in information_schema.processlist. Reads the same information_schema.processlist
-# surface as ProbeLiveSessions in cmd/gc/dolt_cleanup_drop.go, filtered to one
-# database. Any error, timeout, or non-numeric answer returns non-zero.
+# live_session_count DB — prints how many active sessions are executing a
+# statement on DB (COMMAND != 'Sleep'). The probe selects no database (no
+# --use-db), so its own connection is not counted in
+# information_schema.processlist. Excluding Sleep connections keeps idle
+# long-lived pools (such as gc's supervisor NativeDoltStore and doltpool
+# sockets, which stay Sleep on every database while the supervisor runs) from
+# permanently blocking DOLT_GC, while any session actively executing a query on
+# DB still gates GC. Reads the same information_schema.processlist surface as
+# ProbeLiveSessions in cmd/gc/dolt_cleanup_drop.go, filtered to active
+# statements on one database. Any error, timeout, or non-numeric answer returns
+# non-zero.
 live_session_count() {
   probe_db="$1"
   valid_database_name "$probe_db" || return 1
@@ -2736,7 +2745,7 @@ live_session_count() {
   probe_out=$(run_bounded "$live_session_probe_timeout" \
     dolt --host "$host" --port "$GC_DOLT_PORT" \
     --user "$GC_DOLT_USER" --no-tls \
-    sql -r tabular -q "SELECT COUNT(*) FROM information_schema.processlist WHERE db = '$probe_db'") || return 1
+    sql -r tabular -q "SELECT COUNT(*) FROM information_schema.processlist WHERE db = '$probe_db' AND command != 'Sleep'") || return 1
   probe_count=$(printf '%s\n' "$probe_out" | awk 'NR==4 {gsub(/[| ]/, ""); print; exit}')
   case "$probe_count" in
     ""|*[!0-9]*) return 1 ;;
@@ -2746,15 +2755,15 @@ live_session_count() {
 
 # gc_live_session_gate DB — run immediately before every CALL DOLT_GC. DOLT_GC
 # also collects dolt_ignore'd tables (mail, wisps) that no retention policy
-# protects, so GC only runs on a database no session is connected to. Returns
-# 0 to proceed, 1 when sessions are connected (a routine skip), 2 when the
-# probe failed (fail-closed: not confirmed quiescent is not quiescent).
-# --force logs and proceeds in both cases.
+# protects, so GC skips a database while an active statement is running on it.
+# Returns 0 to proceed, 1 when active sessions are present (a routine skip),
+# 2 when the probe failed (fail-closed: not confirmed quiescent is not
+# quiescent). --force logs and proceeds in both cases.
 #
-# This is a point-in-time check, not a lock: a session can connect between the
-# probe and the CALL DOLT_GC that follows, and nothing here fences it. The
-# conservative any-connection bar lowers the odds; retries give a busy database
-# another chance to be seen idle. Neither closes the window.
+# This is a point-in-time check, not a lock: a session can start a statement
+# between the probe and the CALL DOLT_GC that follows, and Dolt's processlist
+# reports Sleep between statements of an idle client (innodb_trx is empty in
+# Dolt). Retries give a busy database another chance to be seen quiet.
 gc_live_session_gate() {
   gate_db="$1"
   gate_rc=0
@@ -2774,10 +2783,10 @@ gc_live_session_gate() {
   rm -f "$gate_err_tmp"
   [ "$gate_count" -gt 0 ] || return 0
   if [ "$force_gc" = "1" ]; then
-    printf 'compact: db=%s %s live session(s) connected — running DOLT_GC anyway (--force)\n' "$gate_db" "$gate_count" >&2
+    printf 'compact: db=%s %s active live session(s) — running DOLT_GC anyway (--force)\n' "$gate_db" "$gate_count" >&2
     return 0
   fi
-  printf 'compact: db=%s %s live session(s) connected — skipping DOLT_GC to protect dolt_ignore'"'"'d tables; re-run with --force to override\n' \
+  printf 'compact: db=%s %s active live session(s) — skipping DOLT_GC to protect dolt_ignore'"'"'d tables; re-run with --force to override\n' \
     "$gate_db" "$gate_count" >&2
   return 1
 }
@@ -2787,6 +2796,9 @@ gc_live_session_gate() {
 # more than 256, and each duplicate pins about 137 KB of C memory for the whole
 # GC, enough to OOM a large store (ga-rgwfyg4). Level 0 writes classic table
 # files instead.
+# Returns 0 when DOLT_GC succeeded, 2 when skipped by active live sessions (a
+# routine deferral, not a failure), and 1 on probe failure, live-database gate
+# failure, or DOLT_GC error.
 run_full_gc() {
   db="$1"
   failure_prefix="$2"
@@ -2794,7 +2806,13 @@ run_full_gc() {
   start="$4"
   gc_step="$5"
 
-  gc_live_session_gate "$db" || return 1
+  gate_status=0
+  gc_live_session_gate "$db" || gate_status=$?
+  case "$gate_status" in
+    0) ;;
+    1) return 2 ;;
+    *) return 1 ;;
+  esac
   live_gate_arm "$db" "$gc_step" "" || return 1
   printf "compact: db=%s — running DOLT_GC('--full', '--archive-level=0')...\n" "$db"
   gc_rc=0
@@ -3247,7 +3265,10 @@ run_bare_gc() {
   gc_live_session_gate "$db" || gate_status=$?
   case "$gate_status" in
     0) ;;
-    1) return 0 ;;
+    1)
+      record_live_session_hold "$db" "working-set GC held by active live sessions"
+      return 0
+      ;;
     *) return 1 ;;
   esac
   live_gate_arm "$db" "$gc_step" "" || return 1
@@ -3366,7 +3387,13 @@ compact_shared_history_database() {
     fi
     printf 'compact: db=%s pending_gc=present — retrying DOLT_GC --full locally; deferred push dropped by shared-history guard\n' "$db"
     start=$(date +%s)
-    if ! run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start" "shared-history pending-GC retry"; then
+    full_gc_rc=0
+    run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start" "shared-history pending-GC retry" || full_gc_rc=$?
+    if [ "$full_gc_rc" -eq 2 ]; then
+      record_live_session_hold "$db" "pending-GC full GC held by active live sessions"
+      return 0
+    fi
+    if [ "$full_gc_rc" -ne 0 ]; then
       return 1
     fi
     clear_compact_marker "$pending_gc_dir" "$db"
@@ -3584,13 +3611,19 @@ flatten_database() {
     fi
     printf 'compact: db=%s pending_gc=present — retrying DOLT_GC --full\n' "$db"
     start=$(date +%s)
-    if run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start" "pending-GC retry"; then
+    full_gc_rc=0
+    run_full_gc "$db" "pending-GC retry" "pending-GC retry" "$start" "pending-GC retry" || full_gc_rc=$?
+    if [ "$full_gc_rc" -eq 0 ]; then
       push_rc=0
       push_remote_after_compaction "$db" "$pending_remote" "$pending_expected_remote_head" "${pending_expected_remote_head_verified:-0}" "retry" "$pending_compacted_from_head" "$pending_local_branch" "$pending_remote_branch" || push_rc=$?
       if [ "$push_rc" -eq 0 ] || { [ -n "$pending_remote" ] && has_compact_marker "$pending_push_dir" "$db"; }; then
         clear_compact_marker "$pending_gc_dir" "$db"
       fi
       return "$push_rc"
+    fi
+    if [ "$full_gc_rc" -eq 2 ]; then
+      record_live_session_hold "$db" "pending-GC full GC held by active live sessions"
+      return 0
     fi
     return 1
   fi
@@ -4288,6 +4321,7 @@ flatten_database() {
   # A failed HEAD probe (empty result) is treated as quiet and allows GC: this
   # fence is an optimization, not a safety boundary, and the pending-GC retry
   # path is unfenced regardless.
+  compact_flatten_ran=1
   final_verify_head=$(head_commit "$db" || true)
   if [ -n "$flatten_head" ] && [ -n "$final_verify_head" ] && [ "$final_verify_head" != "$flatten_head" ]; then
     printf 'compact: db=%s writer race detected during flatten verification (snapshot_HEAD=%s flatten_HEAD=%s final_verify_HEAD=%s) — deferring full GC until the next quiet run\n' \
@@ -4310,8 +4344,10 @@ flatten_database() {
   # the bulk of the orphaned history lives in noms/oldgen/ archives that
   # require --full to rewrite. Since flatten always orphans the entire prior
   # commit graph, --full is always appropriate here.
-  if run_full_gc "$db" "flatten ok commits=$count->${after_count:-?} but" \
-    "commits=$count->${after_count:-?}" "$start" "post-flatten full GC"; then
+  full_gc_rc=0
+  run_full_gc "$db" "flatten ok commits=$count->${after_count:-?} but" \
+    "commits=$count->${after_count:-?}" "$start" "post-flatten full GC" || full_gc_rc=$?
+  if [ "$full_gc_rc" -eq 0 ]; then
     clear_compact_marker "$pending_gc_dir" "$db"
     primary_push_rc=0
     push_remote_after_compaction "$db" "$remote" "$expected_remote_head" "$expected_remote_head_verified" "initial" "$compacted_from_head" "$local_branch" "$remote_branch" || primary_push_rc=$?
@@ -4322,6 +4358,16 @@ flatten_database() {
   fi
   if [ "$live_gate_failed" = "1" ]; then
     return 1
+  fi
+  if [ "$full_gc_rc" -eq 2 ]; then
+    write_compact_marker "$pending_gc_dir" "$db" "flatten succeeded; full GC deferred by active live sessions" \
+      "remote=$remote" "expected_remote_head=$expected_remote_head" \
+      "expected_remote_head_verified=$expected_remote_head_verified" \
+      "compacted_from_head=$compacted_from_head" \
+      "local_branch=$local_branch" \
+      "remote_branch=$remote_branch" || return 1
+    record_live_session_hold "$db" "post-flatten full GC held by active live sessions"
+    return 0
   fi
   write_compact_marker "$pending_gc_dir" "$db" "flatten succeeded but full GC failed" \
     "remote=$remote" "expected_remote_head=$expected_remote_head" \
@@ -4398,7 +4444,9 @@ gc_only_database() {
   fi
 
   start=$(date +%s)
-  run_full_gc "$db" "gc-only reclaim" "gc-only reclaim" "$start" "gc-only reclaim"
+  gc_only_rc=0
+  run_full_gc "$db" "gc-only reclaim" "gc-only reclaim" "$start" "gc-only reclaim" || gc_only_rc=$?
+  [ "$gc_only_rc" -eq 0 ]
 }
 
 # shellcheck disable=SC2317
@@ -4570,28 +4618,52 @@ disk_preflight() {
   fi
 }
 
-# record_disk_hold DB REASON
-#   Record a database whose work the critical-disk floor held, for the order
-#   outcome declaration. Database names pass valid_database_name and reasons
-#   are fixed text, so neither needs JSON escaping.
-record_disk_hold() {
-  disk_held_scopes="${disk_held_scopes:+$disk_held_scopes,}$(printf '{"scope":"%s","reason":"%s"}' "$1" "$2")"
+# record_order_hold DB REASON
+#   Record a database whose work a routine safety hold deferred (disk floor or
+#   active live-session gate), for the order outcome declaration. Database names
+#   pass valid_database_name and reasons are fixed text, so neither needs JSON
+#   escaping.
+record_order_hold() {
+  order_held_scopes="${order_held_scopes:+$order_held_scopes,}$(printf '{"scope":"%s","reason":"%s"}' "$1" "$2")"
 }
 
-# write_order_outcome declares critical-disk holds to the order runner through
-# GC_ORDER_OUTCOME_FILE (contract: core assets/scripts/order_outcome.sh):
-# skipped when no GC ran, partial when a working-set GC still ran.
-# A run that held nothing writes nothing and records as a plain completion.
+# record_disk_hold DB REASON
+#   Record a database held by the critical-disk floor.
+record_disk_hold() {
+  disk_hold_seen=1
+  record_order_hold "$1" "$2"
+}
+
+# record_live_session_hold DB REASON
+#   Record a database whose DOLT_GC was held by active live sessions.
+record_live_session_hold() {
+  live_session_hold_seen=1
+  record_order_hold "$1" "$2"
+}
+
+# write_order_outcome declares routine safety holds (critical-disk floor and/or
+# active live-session gate) to the order runner through GC_ORDER_OUTCOME_FILE
+# (contract: core assets/scripts/order_outcome.sh): skipped when no flatten or
+# GC ran, partial when some flatten or GC still ran. A run that held nothing
+# writes nothing and records as a plain completion.
 write_order_outcome() {
-  if [ -z "${GC_ORDER_OUTCOME_FILE:-}" ] || [ -z "$disk_held_scopes" ]; then
+  if [ -z "${GC_ORDER_OUTCOME_FILE:-}" ] || [ -z "$order_held_scopes" ]; then
     return 0
   fi
   outcome_kind=skipped
-  if [ "$compact_gc_ran" = "1" ]; then
+  if [ "$compact_gc_ran" = "1" ] || [ "$compact_flatten_ran" = "1" ]; then
     outcome_kind=partial
   fi
+  outcome_reason=""
+  if [ "$disk_hold_seen" = "1" ]; then
+    outcome_reason="$disk_critical_reason"
+  fi
+  if [ "$live_session_hold_seen" = "1" ]; then
+    live_reason="DOLT_GC held by active live sessions"
+    outcome_reason="${outcome_reason:+$outcome_reason; }$live_reason"
+  fi
   if ! printf '{"outcome":"%s","reason":"%s","scopes":[%s]}\n' \
-    "$outcome_kind" "$disk_critical_reason" "$disk_held_scopes" > "$GC_ORDER_OUTCOME_FILE"; then
+    "$outcome_kind" "$outcome_reason" "$order_held_scopes" > "$GC_ORDER_OUTCOME_FILE"; then
     printf 'compact: unable to write order outcome declaration to %s\n' "$GC_ORDER_OUTCOME_FILE" >&2
     return 1
   fi
@@ -4749,6 +4821,7 @@ main() {
 
   if [ "$bare_gc" = "1" ]; then
     compact_each_database bare_gc_database "bare GC"
+    write_order_outcome || exit 1
     exit 0
   fi
 
