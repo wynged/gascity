@@ -123,7 +123,7 @@ author: every commit after the watermark is squashed, whichever city wrote it.
 - `--dry-run` — Print the intended actions without issuing any
   `DOLT_RESET` / `DOLT_COMMIT` / `DOLT_GC`.
 
-- `--force` — Run `CALL DOLT_GC` even on a database with connected sessions, or
+- `--force` — Run `CALL DOLT_GC` even on a database with active live sessions, or
   when the live-session probe fails. For deliberate operator use only; every
   forced run logs why it went ahead. See [Live-session gate](#live-session-gate).
 

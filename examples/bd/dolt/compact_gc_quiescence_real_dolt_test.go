@@ -151,7 +151,7 @@ func TestCompactScriptRealDoltActiveQueryGatesPendingGCRetryAsSkip(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = pool.ExecContext(ctx, "SELECT SLEEP(15)")
+		_, _ = pool.ExecContext(ctx, "SELECT SLEEP(120)")
 	}()
 	t.Cleanup(func() {
 		cancel()

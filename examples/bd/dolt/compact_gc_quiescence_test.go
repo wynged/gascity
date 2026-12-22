@@ -164,6 +164,41 @@ func TestCompactScriptPendingGCRetryReportsPartialWhenOtherDatabaseGCs(t *testin
 		orders.ExecOutcomeScope{Scope: "beads", Reason: "pending-GC full GC held by active live sessions"})
 }
 
+func TestCompactScriptPendingGCRetryReportsPartialWhenOtherDatabaseFlattensAndDefers(t *testing.T) {
+	fixture := newCompactScriptFixture(t)
+	if err := os.MkdirAll(filepath.Join(fixture.dataDir, "zed", ".dolt"), 0o755); err != nil {
+		t.Fatalf("mkdir second dolt db: %v", err)
+	}
+	marker := writeCompactStateMarker(t, fixture, "compact-pending-gc",
+		"reason=flatten succeeded but full GC failed\nremote=\n")
+	outcomeFile, outcomeEnv := newCompactOutcomeFile(t)
+	// beads is held by an active session on its pending-GC retry; zed flattens
+	// and hits an early defer_writer_race_after_flatten return without running GC.
+	// Because zed's flatten succeeded and stayed at the flattened HEAD, the run
+	// outcome must be partial rather than skipped.
+	out, err := fixture.run(t, "writer_race_during_verify",
+		"GC_DOLT_COMPACT_THRESHOLD_COMMITS=500", "GC_FAKE_DOLT_LIVE_SESSIONS=beads=1", outcomeEnv)
+	if err != nil {
+		t.Fatalf("mixed run with one gated pending-GC retry and one writer-race-deferred flatten must exit 0: %v\n%s", err, out)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("pending-GC marker on gated db must survive: %v", statErr)
+	}
+	zedMarker := filepath.Join(fixture.cityPath, ".gc", "runtime", "packs", "dolt", "compact-pending-gc", "zed")
+	if _, statErr := os.Stat(zedMarker); statErr != nil {
+		t.Fatalf("writer-race-deferred db zed must leave a pending-GC marker: %v\n%s", statErr, out)
+	}
+	log := readCompactDoltLog(t, fixture)
+	if strings.Contains(log, "CALL DOLT_GC") {
+		t.Fatalf("neither gated beads nor writer-race-deferred zed should run DOLT_GC:\n%s", log)
+	}
+	if !strings.Contains(log, "db=zed query=") || !strings.Contains(out, "db=zed writer race detected during flatten") {
+		t.Fatalf("expected zed to flatten and defer via writer-race path:\n%s", out)
+	}
+	assertCompactLiveSessionHoldOutcome(t, outcomeFile, orders.ExecOutcomePartial,
+		orders.ExecOutcomeScope{Scope: "beads", Reason: "pending-GC full GC held by active live sessions"})
+}
+
 func TestCompactScriptFlattenDefersFullGCAsPendingWhenLiveSessions(t *testing.T) {
 	fixture := newCompactScriptFixture(t)
 	outcomeFile, outcomeEnv := newCompactOutcomeFile(t)

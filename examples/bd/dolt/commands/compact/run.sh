@@ -4003,6 +4003,7 @@ flatten_database() {
     rm -f "$preflight_tmp"
     return 1
   fi
+  compact_flatten_ran=1
 
   flatten_head=$(head_commit "$db" || true)
   if [ -z "$flatten_head" ]; then
@@ -4321,7 +4322,6 @@ flatten_database() {
   # A failed HEAD probe (empty result) is treated as quiet and allows GC: this
   # fence is an optimization, not a safety boundary, and the pending-GC retry
   # path is unfenced regardless.
-  compact_flatten_ran=1
   final_verify_head=$(head_commit "$db" || true)
   if [ -n "$flatten_head" ] && [ -n "$final_verify_head" ] && [ "$final_verify_head" != "$flatten_head" ]; then
     printf 'compact: db=%s writer race detected during flatten verification (snapshot_HEAD=%s flatten_HEAD=%s final_verify_HEAD=%s) — deferring full GC until the next quiet run\n' \
