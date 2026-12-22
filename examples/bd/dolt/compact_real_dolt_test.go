@@ -232,19 +232,23 @@ func doltServerQueryForCompactTest(t *testing.T, doltPath string, port int, quer
 }
 
 // doltServerQueryDBForCompactTest runs query against db on the test
-// sql-server and returns the CSV rows without the header.
+// sql-server (or without --use-db when db is empty) and returns the CSV rows
+// without the header.
 func doltServerQueryDBForCompactTest(t *testing.T, doltPath string, port int, db, query string) []string {
 	t.Helper()
 	ctx, cancel := doltCallContext(t)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, doltPath,
+	args := []string{
 		"--host", "127.0.0.1",
 		"--port", fmt.Sprintf("%d", port),
 		"--user", "root",
 		"--no-tls",
-		"--use-db", db,
-		"sql", "-r", "csv", "-q", query,
-	)
+	}
+	if db != "" {
+		args = append(args, "--use-db", db)
+	}
+	args = append(args, "sql", "-r", "csv", "-q", query)
+	cmd := exec.CommandContext(ctx, doltPath, args...)
 	cmd.Env = append(filteredEnv("DOLT_CLI_PASSWORD"), "DOLT_CLI_PASSWORD=", "NO_COLOR=1")
 	cmd.WaitDelay = doltCallWaitDelay
 	out, err := cmd.CombinedOutput()
@@ -284,6 +288,7 @@ func runCompactScriptForRealDoltTest(t *testing.T, doltPath, root, cityPath, dat
 		"GC_DOLT_COMPACT_CALL_TIMEOUT_SECS",
 		"GC_DOLT_COMPACT_PUSH_TIMEOUT_SECS",
 		"GC_DOLT_COMPACT_MIN_FREE_BYTES",
+		"GC_ORDER_OUTCOME_FILE",
 	),
 		"PATH="+filepath.Dir(doltPath)+":"+os.Getenv("PATH"),
 		"GC_CITY_PATH="+cityPath,

@@ -56,7 +56,7 @@ If the post-flatten integrity check detects unexpected data changes, the databas
 
 | Symptom | Meaning | Action |
 |---------|---------|--------|
-| `order.skipped` event for `mol-dog-compactor`, or `compact: disk CRITICAL` from a manual `gc dolt compact` | Disk free below `GC_DOLT_COMPACT_MIN_FREE_BYTES`; new compaction held. The event lists each held database. | Free disk space; compact retries automatically. List held runs with `gc events --type order.skipped --payload-match order_name=mol-dog-compactor`. For a pending-GC marker, run `gc dolt compact --only-db <database>` for that one database, as the `gc doctor` recovery hint describes. |
+| `order.skipped` event for `mol-dog-compactor`, or `compact: disk CRITICAL` from a manual `gc dolt compact` | Compaction or `DOLT_GC` was held: disk free fell below `GC_DOLT_COMPACT_MIN_FREE_BYTES`, or one or more databases had active live sessions executing statements. The event lists each held database and reason. | Inspect held runs with `gc events --type order.skipped --payload-match order_name=mol-dog-compactor`. For a disk hold, free disk space (or finish a pending-GC marker with `gc dolt compact --only-db <database>`, as the `gc doctor` recovery hint describes). For an active-session hold, compact retries automatically on the next run; quiesce writers or use `--force` only for deliberate operator recovery. |
 | Database appears in quarantine log | Post-flatten integrity check failed; DB flagged for manual review. | See [Recover from Dolt Bloat](/troubleshooting/dolt-bloat-recovery) for manual GC procedure. |
 
 ## See Also
