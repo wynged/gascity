@@ -1308,42 +1308,62 @@ func (m *Manager) ensureRunningRuntimeOnly(ctx context.Context, by Actor, id str
 // resume that converged on a runtime already up). A start's confirm (inc, the
 // incarnation it minted) lands only while the row still records inc
 // (ConfirmIncarnation); a row that moved on is ErrStateSync wrapping
-// ErrMintSuperseded, and the runtime is left to its newer owner. A live row
-// found running, which minted nothing, is confirmed without a fence.
+// ErrMintSuperseded, and the runtime is left to its newer owner. If an
+// advisory heal reset this row mid-start, the fenced confirm also clears the
+// heal's continuation reset flag and restores the session_key launched with
+// while leaving explicit resets untouched. A live row found running, which
+// minted nothing, is confirmed without a fence.
 func (m *Manager) confirmLiveSessionState(id string, b *beads.Bead, started bool, extra MetadataPatch, inc *Incarnation) error {
 	if b == nil {
 		return nil
 	}
-	batch := make(map[string]string)
+	base := make(MetadataPatch)
 	if started {
-		maps.Copy(batch, restartStopRequestClears(b.Metadata))
+		maps.Copy(base, restartStopRequestClears(b.Metadata))
 	}
-	maps.Copy(batch, extra)
+	maps.Copy(base, extra)
 	switch State(b.Metadata["state"]) {
 	case "", StateStartPending, StateCreating, StateAsleep, StateSuspended:
-		batch["state"] = string(StateActive)
-		batch["state_reason"] = "creation_complete"
+		base["state"] = string(StateActive)
+		base["state_reason"] = "creation_complete"
 	}
 	if strings.TrimSpace(b.Metadata["pending_create_claim"]) != "" {
-		batch["pending_create_claim"] = ""
-		batch["pending_create_started_at"] = ""
+		base["pending_create_claim"] = ""
+		base["pending_create_started_at"] = ""
 	}
-	if len(batch) == 0 && inc == nil {
+	if len(base) == 0 && inc == nil {
 		return nil
 	}
+	var written MetadataPatch
 	if inc == nil {
-		if err := m.store.SetMetadataBatch(id, batch); err != nil {
+		if err := m.store.SetMetadataBatch(id, map[string]string(base)); err != nil {
 			return fmt.Errorf("%w: updating session state: %w", ErrStateSync, err)
 		}
-	} else if landed, err := m.PersistedStore().ConfirmIncarnation(*inc, batch); err != nil {
-		return fmt.Errorf("%w: updating session state: %w", ErrStateSync, err)
-	} else if !landed {
-		return fmt.Errorf("%w: session %s no longer records %s: %w", ErrStateSync, id, *inc, ErrMintSuperseded)
+		written = base
+	} else {
+		var landed bool
+		var err error
+		written, landed, err = m.PersistedStore().confirmIncarnationDecided(*inc, func(fresh beads.Bead) MetadataPatch {
+			patch := maps.Clone(base)
+			if patch == nil {
+				patch = make(MetadataPatch)
+			}
+			if started {
+				applyMidStartHealRecovery(patch, b.Metadata, fresh.Metadata)
+			}
+			return patch
+		})
+		if err != nil {
+			return fmt.Errorf("%w: updating session state: %w", ErrStateSync, err)
+		}
+		if !landed {
+			return fmt.Errorf("%w: session %s no longer records %s: %w", ErrStateSync, id, *inc, ErrMintSuperseded)
+		}
 	}
 	if b.Metadata == nil {
 		b.Metadata = make(map[string]string)
 	}
-	for k, v := range batch {
+	for k, v := range written {
 		b.Metadata[k] = v
 	}
 	return nil

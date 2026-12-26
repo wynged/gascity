@@ -197,19 +197,22 @@ func (s *Store) WithPendingCreateRollback(ctx context.Context, expected Info, fn
 // patch.
 //
 // The row is re-read, and the patch is refused with (false, nil) when the row
-// is closed or its lifecycle facts differ from expected's. The re-read and the
-// write both run inside the row's session mutation lock, taken without
-// waiting: every in-process lifecycle verb (suspend, wake, close) writes under
-// that lock, so none can land between the check and the write. While another
-// holder has the lock the call writes nothing and returns (false, nil); the
-// advisory caller recomputes the patch on its next tick from a snapshot that
-// includes the holder's write. Where the store resolves a conditional writer
-// (beads.ResolveConditionalWriter), the write is also fenced on the re-read
-// row's revision, so a writer in another process that lands between the re-read
-// and the write wins: the fenced write is refused with (false, nil). The
-// revision is passed through as-is: bd revisions are signed, and whether a
-// token is usable is the store's call. Without a conditional writer an
-// other-process writer is not fenced; only the in-process half is closed.
+// is closed, its lifecycle facts differ from expected's, or it holds an
+// unexpired runtime lease record (a starter or stopper owns the runtime right
+// now; skipping avoids racing an active create/start whose runtime is not yet
+// live). The re-read and the write both run inside the row's session mutation
+// lock, taken without waiting: every in-process lifecycle verb (suspend, wake,
+// close) writes under that lock, so none can land between the check and the
+// write. While another holder has the lock the call writes nothing and returns
+// (false, nil); the advisory caller recomputes the patch on its next tick from
+// a snapshot that includes the holder's write. Where the store resolves a
+// conditional writer (beads.ResolveConditionalWriter), the write is also fenced
+// on the re-read row's revision, so a writer in another process that lands
+// between the re-read and the write wins: the fenced write is refused with
+// (false, nil). The revision is passed through as-is: bd revisions are signed,
+// and whether a token is usable is the store's call. Without a conditional
+// writer an other-process writer is not fenced; only the in-process half is
+// closed.
 //
 // A refused patch writes nothing, and the caller must not fold it. A
 // require-mode store that cannot fence, and a store that reports
@@ -218,8 +221,13 @@ func (s *Store) WithPendingCreateRollback(ctx context.Context, expected Info, fn
 func (s *Store) ApplyPatchIfLifecycleUnchanged(expected Info, patch MetadataPatch) (bool, error) {
 	applied := false
 	_, err := tryWithSessionMutationLock(expected.ID, func() error {
-		var err error
-		applied, err = s.applyPatchIfLifecycleUnchanged(expected, patch, nil, 1)
+		res, _, err := s.commitIf(expected.ID, patch, nil, nil, 1, s.validatedBead, func(b beads.Bead) bool {
+			if !sameLifecycleFacts(expected, infoFromPersistedBead(b)) {
+				return false
+			}
+			return !runtimeLeaseRecordHeld(b.Metadata, time.Now())
+		})
+		applied = res == CommitLanded
 		return err
 	})
 	return applied, err
@@ -236,13 +244,14 @@ func (s *Store) ApplyPatchIfLifecycleUnchangedUnder(expected Info, patch Metadat
 }
 
 func (s *Store) applyPatchIfLifecycleUnchanged(expected Info, patch MetadataPatch, lease *RuntimeLease, attempts int) (bool, error) {
-	res, err := s.commitIf(expected.ID, patch, lease, attempts, s.validatedBead, func(b beads.Bead) bool {
+	res, _, err := s.commitIf(expected.ID, patch, nil, lease, attempts, s.validatedBead, func(b beads.Bead) bool {
 		return sameLifecycleFacts(expected, infoFromPersistedBead(b))
 	})
 	return res == CommitLanded, err
 }
 
-// commitIf writes patch to row id while holds accepts read's read of it
+// commitIf writes patch (or, when decide is non-nil, the patch decide returns
+// from each attempt's read) to row id while holds accepts read's read of it
 // (and, with lease, the read still records the lease), fenced at that read's
 // revision; a fence lost to another writer re-reads, up to attempts times.
 // Without conditional writes the write is unfenced: its window runs from the
@@ -250,40 +259,46 @@ func (s *Store) applyPatchIfLifecycleUnchanged(expected Info, patch MetadataPatc
 // (ApplyPatchIfLifecycleUnchanged; Commit reads live). The in-process half of
 // that window is closed where the caller holds the row's mutation lock across
 // the call, as ApplyPatchIfLifecycleUnchanged does.
-func (s *Store) commitIf(id string, patch MetadataPatch, lease *RuntimeLease, attempts int, read func(string) (beads.Bead, error), holds func(beads.Bead) bool) (CommitResult, error) {
-	if len(patch) == 0 {
-		return 0, nil // nothing to write
+func (s *Store) commitIf(id string, patch MetadataPatch, decide func(beads.Bead) MetadataPatch, lease *RuntimeLease, attempts int, read func(string) (beads.Bead, error), holds func(beads.Bead) bool) (CommitResult, MetadataPatch, error) {
+	if decide == nil && len(patch) == 0 {
+		return 0, nil, nil // nothing to write
 	}
 	writer, _, err := beads.ResolveConditionalWriter(s.store)
 	if err != nil {
-		return 0, fmt.Errorf("updating session %q: %w", id, err)
+		return 0, nil, fmt.Errorf("updating session %q: %w", id, err)
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
 		bead, err := read(id)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if bead.Status == "closed" {
-			return CommitClosed, nil
+			return CommitClosed, nil, nil
 		}
 		if !holds(bead) || (lease != nil && !lease.HoldsMeta(bead.Metadata)) {
-			return CommitMoved, nil
+			return CommitMoved, nil, nil
+		}
+		if decide != nil {
+			patch = decide(bead)
+		}
+		if len(patch) == 0 {
+			return CommitLanded, nil, nil
 		}
 		if writer == nil {
 			if err := s.ApplyPatch(id, patch); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
-			return CommitLanded, nil
+			return CommitLanded, patch, nil
 		}
 		err = writer.UpdateIfMatch(id, bead.Revision, beads.UpdateOpts{Metadata: map[string]string(patch)})
 		switch {
 		case err == nil:
-			return CommitLanded, nil
+			return CommitLanded, patch, nil
 		case !beads.IsPreconditionFailed(err):
-			return 0, fmt.Errorf("updating session %q: %w", id, err)
+			return 0, nil, fmt.Errorf("updating session %q: %w", id, err)
 		}
 	}
-	return CommitContended, nil
+	return CommitContended, nil, nil
 }
 
 // UpdateMetadataFenced writes a patch decided from a fresh read of the row. It

@@ -4125,3 +4125,141 @@ func TestUnknownStateRefusalSparesRowsTheReconcilerDoesNotSkip(t *testing.T) {
 		t.Errorf("unknownStateRefusal(named row, state=%q) = %q, want the state and `gc session close gc-1` named", named.MetadataState, why)
 	}
 }
+
+// TestReconcileSessionBeads_HealSkipsActiveCreateWithRuntimeLease reproduces
+// the gcg-1000541 race: `gc session submit` creates an active session bead for
+// a sleeping named seat and holds its runtime lease while provider Start is
+// launching tmux (~1s). A legacy reconciler tick in that window must skip the
+// runtime-missing heal (whether the lease is held via local flock or another
+// host's unexpired lease record, and whether the row is in desired or
+// preserveNamed) instead of clearing session_key and setting
+// continuation_reset_pending=true. Once the lease releases, the next tick
+// heals normally if the runtime is still missing.
+func TestReconcileSessionBeads_HealSkipsActiveCreateWithRuntimeLease(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name       string
+		desired    bool
+		holdFlock  bool
+		remoteRec  bool
+		wantHealed bool
+	}{
+		{name: "desired, local flock held (stale snapshot without lease meta)", desired: true, holdFlock: true, wantHealed: false},
+		{name: "preserveNamed, local flock held (stale snapshot without lease meta)", desired: false, holdFlock: true, wantHealed: false},
+		{name: "desired, remote unexpired lease record", desired: true, remoteRec: true, wantHealed: false},
+		{name: "preserveNamed, remote unexpired lease record", desired: false, remoteRec: true, wantHealed: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newReconcilerTestEnv(t)
+			env.clk.Time = now
+			env.cfg = &config.City{
+				Agents: []config.Agent{{Name: "deputy", MaxActiveSessions: intPtr(1)}},
+				NamedSessions: []config.NamedSession{{
+					Name:     "deputy-1",
+					Template: "deputy",
+					Mode:     "on_demand",
+				}},
+			}
+			if tc.desired {
+				env.addDesired("deputy-1", "deputy", false)
+			}
+			row := env.createSessionBead("deputy-1", "deputy")
+			env.setSessionMetadata(&row, map[string]string{
+				"state":                     string(sessionpkg.StateActive),
+				"session_key":               "a9f5e570-1111-2222-3333-444444444444",
+				"generation":                "1",
+				"continuation_epoch":        "1",
+				"instance_token":            "tok-create-1",
+				"configured_named_session":  "true",
+				"configured_named_identity": "deputy-1",
+				"configured_named_mode":     "on_demand",
+			})
+			// Take the tick snapshot BEFORE the lease is acquired, modeling the
+			// worst-case race where the reconciler snapshot predates lease write.
+			staleSnapshot := row
+			staleSnapshot.Metadata = make(map[string]string, len(row.Metadata))
+			for k, v := range row.Metadata {
+				staleSnapshot.Metadata[k] = v
+			}
+
+			var release func()
+			if tc.holdFlock {
+				lease, err := sessionpkg.TryRuntimeLease(sessionFrontDoor(env.store), sessionpkg.RuntimeLeaseRequest{
+					City: env.city, Name: "deputy-1", ID: row.ID, TTL: 2 * time.Minute,
+				})
+				if err != nil {
+					t.Fatalf("TryRuntimeLease: %v", err)
+				}
+				release = lease.Release
+				defer release()
+			}
+			if tc.remoteRec {
+				if err := env.store.SetMetadataBatch(row.ID, map[string]string{
+					sessionpkg.RuntimeLeaseHolderKey:  "other-host/99/nonce",
+					sessionpkg.RuntimeLeaseEpochKey:   "1",
+					sessionpkg.RuntimeLeaseTTLKey:     "120",
+					sessionpkg.RuntimeLeaseExpiresKey: now.Add(time.Minute).Format(time.RFC3339),
+					sessionpkg.RuntimeLeaseFlockKey:   "other-boot/1/2/tok",
+				}); err != nil {
+					t.Fatalf("seed remote lease: %v", err)
+				}
+			}
+
+			reconcileSessionBeadsAtPath(
+				context.Background(), env.city, []beads.Bead{staleSnapshot}, env.desiredState,
+				configuredSessionNames(env.cfg, "", env.store), env.cfg, env.sp, env.store,
+				nil, nil, nil, nil, env.dt, nil, false, nil, "", nil, env.clk, env.rec,
+				0, 0, &env.stdout, &env.stderr,
+			)
+
+			got, err := env.store.Get(row.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got.Metadata["state"] != string(sessionpkg.StateActive) {
+				t.Errorf("state = %q during held lease, want active", got.Metadata["state"])
+			}
+			if got.Metadata["sleep_reason"] != "" {
+				t.Errorf("sleep_reason = %q during held lease, want empty", got.Metadata["sleep_reason"])
+			}
+			if got.Metadata["session_key"] != "a9f5e570-1111-2222-3333-444444444444" {
+				t.Errorf("session_key = %q during held lease, want original key preserved", got.Metadata["session_key"])
+			}
+			if got.Metadata["continuation_reset_pending"] != "" {
+				t.Errorf("continuation_reset_pending = %q during held lease, want empty", got.Metadata["continuation_reset_pending"])
+			}
+
+			// Control: once the lease is released/cleared and the runtime is still
+			// absent, the next reconciler tick heals the row to asleep/runtime-missing.
+			if release != nil {
+				release()
+			}
+			if tc.remoteRec {
+				if err := env.store.SetMetadataBatch(row.ID, map[string]string(sessionpkg.RuntimeLeaseClearPatch())); err != nil {
+					t.Fatalf("clear remote lease: %v", err)
+				}
+			}
+			fresh, err := env.store.Get(row.ID)
+			if err != nil {
+				t.Fatalf("Get fresh: %v", err)
+			}
+			reconcileSessionBeadsAtPath(
+				context.Background(), env.city, []beads.Bead{fresh}, env.desiredState,
+				configuredSessionNames(env.cfg, "", env.store), env.cfg, env.sp, env.store,
+				nil, nil, nil, nil, env.dt, nil, false, nil, "", nil, env.clk, env.rec,
+				0, 0, &env.stdout, &env.stderr,
+			)
+			healed, err := env.store.Get(row.ID)
+			if err != nil {
+				t.Fatalf("Get healed: %v", err)
+			}
+			if healed.Metadata["state"] != string(sessionpkg.StateAsleep) ||
+				healed.Metadata["sleep_reason"] != string(sessionpkg.SleepReasonRuntimeMissing) ||
+				healed.Metadata["continuation_reset_pending"] != "true" {
+				t.Errorf("after lease release: state=%q sleep_reason=%q reset=%q, want asleep/runtime-missing/true",
+					healed.Metadata["state"], healed.Metadata["sleep_reason"], healed.Metadata["continuation_reset_pending"])
+			}
+		})
+	}
+}

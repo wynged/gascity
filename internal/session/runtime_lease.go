@@ -293,6 +293,40 @@ func RuntimeLeaseHeld(s *Store, req RuntimeLeaseRequest) (bool, error) {
 	return held, err
 }
 
+// RuntimeLeaseFlockHeld reports whether a live process on this host currently
+// holds the local flock for (city, name). It issues no store read, creates no
+// lock file, and never blocks; a non-absolute city, empty name, missing lock
+// file, or local filesystem error returns false. Advisory heals use it beside
+// the row record check in ApplyPatchIfLifecycleUnchanged so a same-host start
+// holding the flock is spared even when a bead cache lags or conditional
+// writes are off.
+func RuntimeLeaseFlockHeld(city, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || !filepath.IsAbs(city) {
+		return false
+	}
+	sum := sha256.Sum256([]byte(name))
+	path := filepath.Join(citylayout.SessionNameLocksDir(city), "runtime-"+hex.EncodeToString(sum[:])+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	busy, err := tryLockRuntimeNameFile(f)
+	if err != nil {
+		f.Close() //nolint:errcheck // closing after a refused or failed probe
+		return busy
+	}
+	unlockRuntimeNameFile(f)
+	return false
+}
+
+// runtimeLeaseRecordHeld reports whether meta carries a well-formed, unexpired
+// runtime lease record at now.
+func runtimeLeaseRecordHeld(meta map[string]string, now time.Time) bool {
+	free, _ := parseRuntimeLease(meta).free(now, "")
+	return !free
+}
+
 // RuntimeStartAbandoned reports whether the start whose in-flight marker the
 // caller read on decided was abandoned: no live holder has req's lease
 // (RuntimeLeaseHeld), and the row, read under the name's flock, still carries

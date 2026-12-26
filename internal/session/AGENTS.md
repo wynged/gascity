@@ -108,10 +108,17 @@ evidence from tests, source, an issue, or a commit.
   `WithSessionMutationLockContext` with an already-done context: a free lock is
   taken, a held one makes the heal skip (write nothing, `(false, nil)`) without
   waiting. Never make it wait, since `Manager.Suspend` holds the lock through
-  the provider stop. Another process's writer (the CLI's managed
-  `gc session suspend` takes no mutation lock) is fenced only by a conditional
-  writer. `ApplyPatchIfLifecycleUnchangedUnder` runs under a caller-held lock
-  and must not take it again (ga-axgaemw).
+  the provider stop. It also skips rows carrying a well-formed, unexpired
+  runtime lease record, and the legacy reconciler heal skips when the local
+  flock is held (`RuntimeLeaseFlockHeld`), so an in-flight create/start is not
+  reset mid-start. As a second guard, `confirmStartedRuntimeMetadata` and
+  `confirmLiveSessionState` inspect the fresh row inside their incarnation-fenced
+  confirm and undo a mid-start `runtime-missing` heal reset (clearing
+  `continuation_reset_pending` and restoring the launched `session_key`), while
+  never clearing an explicit reset (`restart_requested` or `reset_committed_at`
+  set) or a start's own stale-key recovery. `ApplyPatchIfLifecycleUnchangedUnder`
+  runs under a caller-held lock and lease and must not take the mutation lock
+  again (ga-axgaemw).
 - `testing/synctest.Wait` does not consider `sync.Mutex.Lock` durably blocked.
   A test that pauses a lock holder on a channel and waits for a competing
   mutex waiter will hang. The context-aware waiter is durably blocked, since

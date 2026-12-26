@@ -1329,6 +1329,17 @@ func healStatePatchWithRollbackInfo(info sessionpkg.Info, alive bool, observed b
 // skipped rather than retried. The heal is level-triggered, so the next tick
 // recomputes it from a snapshot that includes the concurrent write.
 func healStateWithRollbackInfo(info sessionpkg.Info, alive bool, observed bool, sessFront *sessionpkg.Store, clk clock.Clock, startupTimeout time.Duration, rollbackAvailable bool) (map[string]string, error) {
+	return healStateWithRollbackInfoInCity("", info, alive, observed, sessFront, clk, startupTimeout, rollbackAvailable)
+}
+
+// healStateWithRollbackInfoInCity is healStateWithRollbackInfo with cityPath's
+// local runtime-lease flock checked before persisting a heal. Checking the
+// flock here guards against a same-host starter (such as `gc session submit`
+// mid-create) even when the city's bead cache lags or conditional writes are
+// off; ApplyPatchIfLifecycleUnchanged also refuses rows holding an unexpired
+// runtime lease record for cross-host holders and unit tests without a city
+// path.
+func healStateWithRollbackInfoInCity(cityPath string, info sessionpkg.Info, alive bool, observed bool, sessFront *sessionpkg.Store, clk clock.Clock, startupTimeout time.Duration, rollbackAvailable bool) (map[string]string, error) {
 	// Closed beads are terminal; their advisory state metadata should not move
 	// (matches healStateWithRollback's session.Status == "closed" guard —
 	// Info.Closed is the projected mirror).
@@ -1337,6 +1348,9 @@ func healStateWithRollbackInfo(info sessionpkg.Info, alive bool, observed bool, 
 	}
 	batch := healStatePatchWithRollbackInfo(info, alive, observed, clk, startupTimeout, rollbackAvailable)
 	if len(batch) == 0 {
+		return nil, nil
+	}
+	if sessionpkg.RuntimeLeaseFlockHeld(cityPath, info.SessionName) {
 		return nil, nil
 	}
 	applied, err := sessFront.ApplyPatchIfLifecycleUnchanged(info, batch)

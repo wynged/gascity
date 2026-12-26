@@ -1910,3 +1910,268 @@ func TestLostMintWritesLeaveNoDispositionMint(t *testing.T) {
 		}
 	})
 }
+
+// midStartHealProvider mutates the session row inside Start to simulate a
+// reconciler heal (or an operator reset) landing while provider Start is in
+// flight.
+type midStartHealProvider struct {
+	*runtime.Fake
+	store  beads.Store
+	mutate func(id string) error
+}
+
+func (p *midStartHealProvider) Start(ctx context.Context, name string, cfg runtime.Config) error {
+	if p.mutate != nil {
+		if err := p.mutate(cfg.Env["GC_SESSION_ID"]); err != nil {
+			return err
+		}
+	}
+	return p.Fake.Start(ctx, name, cfg)
+}
+
+// TestCreateStartedRecoversFromMidStartHealReset covers the second guard on
+// Manager.CreateSession: if an advisory heal still races CreateSession's start
+// (e.g. during the pre-lease create window) and resets the row to asleep /
+// runtime-missing / session_key="" / continuation_reset_pending=true,
+// confirmStartedRuntimeMetadata restores active state, clears sleep_reason and
+// continuation_reset_pending, and restores the session_key launched with so
+// ContentGate does not wedge the seat in restart_pending.
+func TestCreateStartedRecoversFromMidStartHealReset(t *testing.T) {
+	store := openLeaseStore(t, t.TempDir())
+	sp := &midStartHealProvider{
+		Fake:  runtime.NewFake(),
+		store: store,
+		mutate: func(id string) error {
+			return store.SetMetadataBatch(id, map[string]string{
+				"state":                      string(StateAsleep),
+				"sleep_reason":               string(SleepReasonRuntimeMissing),
+				"session_key":                "",
+				"started_config_hash":        "",
+				"continuation_reset_pending": "true",
+				ResetCommittedAtKey:          "",
+			})
+		},
+	}
+	mgr := newTestManager(t, store, sp)
+	info, err := mgr.CreateSession(context.Background(), CreateOptions{
+		ExplicitName: "deputy-1",
+		Template:     "deputy",
+		Command:      "claude",
+		WorkDir:      "/tmp",
+		Provider:     "claude",
+		Resume:       ProviderResume{ResumeFlag: "--resume", SessionIDFlag: "--session-id"},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if info.SessionKey == "" {
+		t.Fatal("CreateSession did not generate a session_key")
+	}
+	meta := rowMeta(t, store, info.ID)
+	if meta["state"] != string(StateActive) {
+		t.Errorf("state = %q, want %q", meta["state"], StateActive)
+	}
+	if meta["sleep_reason"] != "" {
+		t.Errorf("sleep_reason = %q, want empty", meta["sleep_reason"])
+	}
+	if meta["continuation_reset_pending"] != "" {
+		t.Errorf("continuation_reset_pending = %q, want empty", meta["continuation_reset_pending"])
+	}
+	if meta["session_key"] != info.SessionKey {
+		t.Errorf("session_key = %q, want launched key %q", meta["session_key"], info.SessionKey)
+	}
+	persisted, err := NewStore(beads.SessionStore{Store: store}).Get(info.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if gate := ContentGate(persisted, StopRequest{}, true, time.Now(), GateContentAny); gate != "" {
+		t.Errorf("ContentGate = %q, want empty (deliverable)", gate)
+	}
+}
+
+// TestEnsureRunningRecoversFromMidStartHealReset covers the second guard on
+// Manager.Start / ensureRunningOn: when a mid-start heal resets an active
+// session being relaunched to asleep / runtime-missing / session_key="" /
+// continuation_reset_pending=true, confirmLiveSessionState restores active
+// state, clears sleep_reason and continuation_reset_pending, and restores the
+// session_key (and started_config_hash) launched with.
+func TestEnsureRunningRecoversFromMidStartHealReset(t *testing.T) {
+	store := openLeaseStore(t, t.TempDir())
+	b, err := store.Create(beads.Bead{
+		Title:  "deputy-1",
+		Type:   BeadType,
+		Labels: []string{LabelSession, "template:deputy"},
+		Metadata: map[string]string{
+			"template":            "deputy",
+			"session_name":        "deputy-1",
+			"state":               string(StateActive),
+			"provider":            "claude",
+			"work_dir":            "/tmp",
+			"command":             "claude",
+			"resume_flag":         "--resume",
+			"session_key":         "key-launched-123",
+			"started_config_hash": "hash-abc",
+			"generation":          "1",
+			"continuation_epoch":  "1",
+			"instance_token":      "tok-1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	sp := &midStartHealProvider{
+		Fake:  runtime.NewFake(),
+		store: store,
+		mutate: func(id string) error {
+			return store.SetMetadataBatch(id, map[string]string{
+				"state":                      string(StateAsleep),
+				"sleep_reason":               string(SleepReasonRuntimeMissing),
+				"session_key":                "",
+				"started_config_hash":        "",
+				"continuation_reset_pending": "true",
+				ResetCommittedAtKey:          "",
+			})
+		},
+	}
+	mgr := newTestManager(t, store, sp)
+	mgr.staleKeyDetectionWaiter = func(context.Context, string) error { return nil }
+	if err := mgr.Start(context.Background(), testActor(mgr, ActorOperator), b.ID, "claude --resume key-launched-123", runtime.Config{}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	meta := rowMeta(t, store, b.ID)
+	if meta["state"] != string(StateActive) {
+		t.Errorf("state = %q, want %q", meta["state"], StateActive)
+	}
+	if meta["sleep_reason"] != "" {
+		t.Errorf("sleep_reason = %q, want empty", meta["sleep_reason"])
+	}
+	if meta["continuation_reset_pending"] != "" {
+		t.Errorf("continuation_reset_pending = %q, want empty", meta["continuation_reset_pending"])
+	}
+	if meta["session_key"] != "key-launched-123" {
+		t.Errorf("session_key = %q, want key-launched-123", meta["session_key"])
+	}
+	if meta["started_config_hash"] != "hash-abc" {
+		t.Errorf("started_config_hash = %q, want hash-abc", meta["started_config_hash"])
+	}
+	persisted, err := NewStore(beads.SessionStore{Store: store}).Get(b.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if gate := ContentGate(persisted, StopRequest{}, true, time.Now(), GateContentAny); gate != "" {
+		t.Errorf("ContentGate = %q, want empty (deliverable)", gate)
+	}
+}
+
+// TestMidStartConfirmPreservesExplicitReset verifies that the second guard
+// never clears continuation_reset_pending or restores session_key when a reset
+// was explicitly requested (restart_requested or reset_committed_at set), even
+// if the row also carries asleep/runtime-missing, nor when the start itself
+// triggered stale-key recovery.
+func TestMidStartConfirmPreservesExplicitReset(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate map[string]string
+	}{
+		{
+			name: "restart_requested set mid-start",
+			mutate: map[string]string{
+				"state":                      string(StateAsleep),
+				"sleep_reason":               string(SleepReasonRuntimeMissing),
+				"session_key":                "",
+				"continuation_reset_pending": "true",
+				"restart_requested":          "true",
+			},
+		},
+		{
+			name: "reset_committed_at set mid-start",
+			mutate: map[string]string{
+				"state":                      string(StateAsleep),
+				"sleep_reason":               string(SleepReasonRuntimeMissing),
+				"session_key":                "",
+				"continuation_reset_pending": "true",
+				ResetCommittedAtKey:          time.Now().UTC().Format(time.RFC3339),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openLeaseStore(t, t.TempDir())
+			sp := &midStartHealProvider{
+				Fake:  runtime.NewFake(),
+				store: store,
+				mutate: func(id string) error {
+					return store.SetMetadataBatch(id, tc.mutate)
+				},
+			}
+			mgr := newTestManager(t, store, sp)
+			info, err := mgr.CreateSession(context.Background(), CreateOptions{
+				ExplicitName: "deputy-reset",
+				Template:     "deputy",
+				Command:      "claude",
+				WorkDir:      "/tmp",
+				Provider:     "claude",
+				Resume:       ProviderResume{ResumeFlag: "--resume", SessionIDFlag: "--session-id"},
+			})
+			if err != nil {
+				t.Fatalf("CreateSession: %v", err)
+			}
+			meta := rowMeta(t, store, info.ID)
+			if meta["continuation_reset_pending"] != "true" {
+				t.Errorf("continuation_reset_pending = %q, want true (explicit reset must survive confirm)", meta["continuation_reset_pending"])
+			}
+			if meta["session_key"] != "" {
+				t.Errorf("session_key = %q, want empty (explicit reset must not be reverted)", meta["session_key"])
+			}
+		})
+	}
+	t.Run("stale-key recovery set continuation_reset_pending itself", func(t *testing.T) {
+		store := openLeaseStore(t, t.TempDir())
+		b, err := store.Create(beads.Bead{
+			Title:  "deputy-stale",
+			Type:   BeadType,
+			Labels: []string{LabelSession, "template:deputy"},
+			Metadata: map[string]string{
+				"template":           "deputy",
+				"session_name":       "deputy-stale",
+				"state":              string(StateAsleep),
+				"sleep_reason":       string(SleepReasonRuntimeMissing),
+				"provider":           "claude",
+				"work_dir":           "/tmp",
+				"command":            "claude",
+				"resume_flag":        "--resume",
+				"session_key":        "stale-key-1",
+				"generation":         "1",
+				"continuation_epoch": "1",
+				"instance_token":     "tok-1",
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		starts := 0
+		sp := &midStartHealProvider{
+			Fake:  runtime.NewFake(),
+			store: store,
+		}
+		sp.mutate = func(_ string) error {
+			starts++
+			if starts == 1 {
+				return runtime.ErrSessionDiedDuringStartup
+			}
+			return nil
+		}
+		mgr := newTestManager(t, store, sp)
+		mgr.staleKeyDetectionWaiter = func(context.Context, string) error { return nil }
+		if err := mgr.Start(context.Background(), testActor(mgr, ActorOperator), b.ID, "claude --resume stale-key-1", runtime.Config{}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		meta := rowMeta(t, store, b.ID)
+		if meta["continuation_reset_pending"] != "true" {
+			t.Errorf("continuation_reset_pending = %q, want true (stale-key recovery flag must survive confirm)", meta["continuation_reset_pending"])
+		}
+		if meta["session_key"] != "" {
+			t.Errorf("session_key = %q, want empty after stale-key recovery", meta["session_key"])
+		}
+	})
+}
