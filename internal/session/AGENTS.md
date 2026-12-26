@@ -108,7 +108,9 @@ evidence from tests, source, an issue, or a commit.
   `WithSessionMutationLockContext` with an already-done context: a free lock is
   taken, a held one makes the heal skip (write nothing, `(false, nil)`) without
   waiting. Never make it wait, since `Manager.Suspend` holds the lock through
-  the provider stop. It also skips rows carrying a well-formed, unexpired
+  the provider stop. Another process's writer (the CLI's managed
+  `gc session suspend` takes no mutation lock) is fenced only by a
+  conditional writer. It also skips rows carrying a well-formed, unexpired
   runtime lease record, and the legacy reconciler heal skips when the local
   flock is held (`RuntimeLeaseFlockHeld`), so an in-flight create/start is not
   reset mid-start. As a second guard, `confirmStartedRuntimeMetadata` and
