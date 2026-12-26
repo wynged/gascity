@@ -1291,11 +1291,22 @@ func (m *Manager) createStarted(ctx context.Context, spec CreateOptions) (Info, 
 
 // confirmStartedRuntimeMetadata confirms the first start of a created row,
 // only while the row still records inc, the incarnation it was created with
-// (ConfirmIncarnation).
+// (ConfirmIncarnation). If an advisory heal reset this row mid-start (before
+// the runtime was visible), it also clears the heal's continuation reset flag
+// and restores the session_key launched with while leaving explicit resets
+// untouched.
 func (m *Manager) confirmStartedRuntimeMetadata(inc Incarnation, sessName string, b *beads.Bead) error {
-	metadata := ConfirmStartedPatch(time.Now().UTC())
-	maps.Copy(metadata, m.startedRuntimeBindingPatch(sessName))
-	landed, err := m.PersistedStore().ConfirmIncarnation(inc, metadata)
+	base := ConfirmStartedPatch(time.Now().UTC())
+	maps.Copy(base, m.startedRuntimeBindingPatch(sessName))
+	var launched map[string]string
+	if b != nil {
+		launched = b.Metadata
+	}
+	written, landed, err := m.PersistedStore().confirmIncarnationDecided(inc, func(fresh beads.Bead) MetadataPatch {
+		patch := maps.Clone(base)
+		applyMidStartHealRecovery(patch, launched, fresh.Metadata)
+		return patch
+	})
 	switch {
 	case err != nil:
 		return fmt.Errorf("storing started runtime metadata: %w", err)
@@ -1304,9 +1315,9 @@ func (m *Manager) confirmStartedRuntimeMetadata(inc Incarnation, sessName string
 	}
 	if b != nil {
 		if b.Metadata == nil {
-			b.Metadata = make(map[string]string, len(metadata))
+			b.Metadata = make(map[string]string, len(written))
 		}
-		for k, v := range metadata {
+		for k, v := range written {
 			b.Metadata[k] = v
 		}
 	}

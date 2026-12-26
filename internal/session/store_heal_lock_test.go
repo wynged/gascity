@@ -175,3 +175,112 @@ func TestApplyPatchIfLifecycleUnchangedSkipsWhileAnOperatorHoldsTheRow(t *testin
 		t.Fatalf("state = %q, want active (untouched)", got.MetadataState)
 	}
 }
+
+// TestApplyPatchIfLifecycleUnchangedSkipsHeldRuntimeLease verifies that an
+// unleased advisory heal skips a row whose runtime lease record is currently
+// held and unexpired (whether the snapshot predated the lease or saw it), and
+// applies normally once the lease is expired, malformed, or released.
+func TestApplyPatchIfLifecycleUnchangedSkipsHeldRuntimeLease(t *testing.T) {
+	now := time.Now().UTC()
+	healPatch := MetadataPatch{
+		"state":                      string(StateAsleep),
+		"sleep_reason":               string(SleepReasonRuntimeMissing),
+		"session_key":                "",
+		"continuation_reset_pending": "true",
+	}
+	cases := []struct {
+		name      string
+		leaseMeta map[string]string
+		wantApply bool
+	}{
+		{
+			name: "held and unexpired",
+			leaseMeta: map[string]string{
+				RuntimeLeaseHolderKey:  "host-a/42/nonce",
+				RuntimeLeaseEpochKey:   "1",
+				RuntimeLeaseTTLKey:     "120",
+				RuntimeLeaseExpiresKey: now.Add(time.Minute).Format(time.RFC3339),
+				RuntimeLeaseFlockKey:   "boot/1/2/tok",
+			},
+			wantApply: false,
+		},
+		{
+			name: "expired",
+			leaseMeta: map[string]string{
+				RuntimeLeaseHolderKey:  "host-a/42/nonce",
+				RuntimeLeaseEpochKey:   "1",
+				RuntimeLeaseTTLKey:     "120",
+				RuntimeLeaseExpiresKey: now.Add(-time.Second).Format(time.RFC3339),
+				RuntimeLeaseFlockKey:   "boot/1/2/tok",
+			},
+			wantApply: true,
+		},
+		{
+			name: "malformed expiry beyond ttl plus margin",
+			leaseMeta: map[string]string{
+				RuntimeLeaseHolderKey:  "host-a/42/nonce",
+				RuntimeLeaseEpochKey:   "1",
+				RuntimeLeaseTTLKey:     "120",
+				RuntimeLeaseExpiresKey: now.Add(10 * time.Hour).Format(time.RFC3339),
+			},
+			wantApply: true,
+		},
+		{
+			name: "malformed unparseable expiry",
+			leaseMeta: map[string]string{
+				RuntimeLeaseHolderKey:  "host-a/42/nonce",
+				RuntimeLeaseEpochKey:   "1",
+				RuntimeLeaseTTLKey:     "120",
+				RuntimeLeaseExpiresKey: "not-a-timestamp",
+			},
+			wantApply: true,
+		},
+		{
+			name: "released record keeping epoch",
+			leaseMeta: map[string]string{
+				RuntimeLeaseHolderKey:  "",
+				RuntimeLeaseEpochKey:   "1",
+				RuntimeLeaseTTLKey:     "",
+				RuntimeLeaseExpiresKey: "",
+				RuntimeLeaseFlockKey:   "",
+			},
+			wantApply: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := sessionBeadFixture("heal-lease", "open", map[string]string{
+				"state":       string(StateActive),
+				"session_key": "sk-original",
+			})
+			mem := beads.NewMemStoreFrom(1, []beads.Bead{b}, nil)
+			front := NewStore(beads.SessionStore{Store: mem})
+			// Snapshot taken before the lease record was written (the create-vs-heal gap).
+			snapshot := infoFromPersistedBead(b)
+			if err := mem.SetMetadataBatch(b.ID, tc.leaseMeta); err != nil {
+				t.Fatalf("seed lease meta: %v", err)
+			}
+
+			applied, err := front.ApplyPatchIfLifecycleUnchanged(snapshot, healPatch)
+			if err != nil {
+				t.Fatalf("ApplyPatchIfLifecycleUnchanged: %v", err)
+			}
+			if applied != tc.wantApply {
+				t.Fatalf("applied = %v, want %v", applied, tc.wantApply)
+			}
+			got, err := mem.Get(b.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if tc.wantApply {
+				if got.Metadata["state"] != string(StateAsleep) || got.Metadata["continuation_reset_pending"] != "true" {
+					t.Fatalf("after allowed heal: state=%q reset=%q, want asleep/true", got.Metadata["state"], got.Metadata["continuation_reset_pending"])
+				}
+			} else {
+				if got.Metadata["state"] != string(StateActive) || got.Metadata["session_key"] != "sk-original" || got.Metadata["continuation_reset_pending"] != "" {
+					t.Fatalf("heal mutated leased row: state=%q session_key=%q reset=%q", got.Metadata["state"], got.Metadata["session_key"], got.Metadata["continuation_reset_pending"])
+				}
+			}
+		})
+	}
+}

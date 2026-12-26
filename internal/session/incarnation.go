@@ -302,26 +302,74 @@ func warnMintNoCAS(diag *beads.BeadsDiagnostic) {
 // row closed) and nothing was written. Without conditional writes the patch
 // is written after the re-read check, as ApplyPatchIfLifecycleUnchanged.
 func (s *Store) ConfirmIncarnation(inc Incarnation, patch MetadataPatch) (bool, error) {
+	_, landed, err := s.confirmIncarnationDecided(inc, func(beads.Bead) MetadataPatch {
+		return patch
+	})
+	return landed, err
+}
+
+// confirmIncarnationDecided is ConfirmIncarnation where the confirm patch is
+// computed from each attempt's fresh read of the row (for example, to recover
+// from an advisory heal that raced the start). It returns the patch that
+// landed (or nil when nothing needed writing), whether the row still recorded
+// inc, and any error.
+func (s *Store) confirmIncarnationDecided(inc Incarnation, decide func(beads.Bead) MetadataPatch) (MetadataPatch, bool, error) {
 	if !inc.Valid() {
-		return false, fmt.Errorf("confirming session %q: %w", inc.ID, ErrIncarnationNotMinted)
+		return nil, false, fmt.Errorf("confirming session %q: %w", inc.ID, ErrIncarnationNotMinted)
 	}
-	if len(patch) == 0 { // nothing to write: whether the row still records inc
-		b, err := s.freshBead(inc.ID)
-		if err != nil {
-			return false, err
-		}
-		return b.Status != "closed" && inc.recordedBy(b.Metadata), nil
-	}
-	res, err := s.commitIf(inc.ID, patch, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
+	res, written, err := s.commitIf(inc.ID, nil, decide, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
 		return inc.recordedBy(b.Metadata)
 	})
 	switch {
 	case err != nil:
-		return false, err
+		return nil, false, err
 	case res == CommitContended:
-		return false, fmt.Errorf("confirming session %q: lost the revision fence %d times", inc.ID, startCommitMaxAttempts)
+		return nil, false, fmt.Errorf("confirming session %q: lost the revision fence %d times", inc.ID, startCommitMaxAttempts)
 	}
-	return res == CommitLanded, nil
+	return written, res == CommitLanded, nil
+}
+
+// midStartHealReset reports whether fresh shows that an advisory heal reset
+// this start's own row mid-start (state=asleep, sleep_reason=runtime-missing,
+// continuation_reset_pending set), without an explicit reset or restart
+// handoff (restart_requested and reset_committed_at both empty), and when this
+// start did not itself set continuation_reset_pending (e.g. via stale-key
+// recovery).
+func midStartHealReset(launched, fresh map[string]string) bool {
+	if strings.TrimSpace(launched["continuation_reset_pending"]) != "" {
+		return false
+	}
+	if strings.TrimSpace(fresh["continuation_reset_pending"]) == "" {
+		return false
+	}
+	if strings.TrimSpace(fresh["restart_requested"]) != "" || strings.TrimSpace(fresh[ResetCommittedAtKey]) != "" {
+		return false
+	}
+	return State(strings.TrimSpace(fresh["state"])) == StateAsleep &&
+		SleepReason(strings.TrimSpace(fresh["sleep_reason"])) == SleepReasonRuntimeMissing
+}
+
+// applyMidStartHealRecovery folds recovery keys into patch when fresh shows
+// that an advisory heal reset this start's own row mid-start. It restores
+// active state, clears sleep_reason and continuation_reset_pending, and
+// restores the session_key (and started_config_hash, if any) that the start
+// launched with when the heal wiped them. Explicit resets (restart_requested
+// or reset_committed_at set) and resets recorded by this start itself are left
+// untouched.
+func applyMidStartHealRecovery(patch MetadataPatch, launched, fresh map[string]string) {
+	if !midStartHealReset(launched, fresh) {
+		return
+	}
+	patch["state"] = string(StateActive)
+	patch["state_reason"] = "creation_complete"
+	patch["sleep_reason"] = ""
+	patch["continuation_reset_pending"] = ""
+	if key := strings.TrimSpace(launched["session_key"]); key != "" && strings.TrimSpace(fresh["session_key"]) == "" {
+		patch["session_key"] = key
+	}
+	if hash := strings.TrimSpace(launched["started_config_hash"]); hash != "" && strings.TrimSpace(fresh["started_config_hash"]) == "" {
+		patch["started_config_hash"] = hash
+	}
 }
 
 // unmintIncarnation withdraws a mint no process ran under (a start that
@@ -336,7 +384,7 @@ func (s *Store) unmintIncarnation(inc Incarnation) (bool, error) {
 	if !inc.Valid() || inc.prior == nil {
 		return false, fmt.Errorf("withdrawing session %q: %w", inc.ID, ErrIncarnationNotMinted)
 	}
-	res, err := s.commitIf(inc.ID, inc.prior, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
+	res, _, err := s.commitIf(inc.ID, inc.prior, nil, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
 		return inc.recordedBy(b.Metadata)
 	})
 	switch {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/beads/beadstest"
+	"github.com/gastownhall/gascity/internal/citylayout"
 	"github.com/gastownhall/gascity/internal/rollout/gate"
 )
 
@@ -1204,5 +1205,37 @@ func TestRuntimeLeaseHeldAt(t *testing.T) {
 	var none *RuntimeLease
 	if none.HeldAt(leaseT0) {
 		t.Fatal("a nil lease reads held")
+	}
+}
+
+// TestRuntimeLeaseFlockHeld verifies the non-blocking, side-effect-free local
+// flock probe used by advisory heals to avoid racing same-host starters even
+// when a bead cache lags or conditional writes are off.
+func TestRuntimeLeaseFlockHeld(t *testing.T) {
+	city := t.TempDir()
+	// Missing lock file reads not held and creates nothing on disk.
+	if RuntimeLeaseFlockHeld(city, "deputy-1") {
+		t.Fatal("missing lock file reads held")
+	}
+	if _, err := os.Stat(citylayout.SessionNameLocksDir(city)); !os.IsNotExist(err) {
+		t.Fatalf("RuntimeLeaseFlockHeld created lock dir: err=%v", err)
+	}
+	if RuntimeLeaseFlockHeld("relative/city", "deputy-1") || RuntimeLeaseFlockHeld(city, "") {
+		t.Fatal("invalid city or empty name reads held")
+	}
+
+	l, err := TryRuntimeLease(nil, RuntimeLeaseRequest{City: city, Name: "deputy-1"})
+	if err != nil {
+		t.Fatalf("TryRuntimeLease: %v", err)
+	}
+	if !RuntimeLeaseFlockHeld(city, "deputy-1") {
+		t.Fatal("held flock reads not held")
+	}
+	if RuntimeLeaseFlockHeld(city, "other-seat") {
+		t.Fatal("unrelated seat reads held")
+	}
+	l.Release()
+	if RuntimeLeaseFlockHeld(city, "deputy-1") {
+		t.Fatal("released flock still reads held")
 	}
 }

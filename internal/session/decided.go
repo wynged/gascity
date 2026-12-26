@@ -128,9 +128,10 @@ func (s *Store) Commit(d Decided, patch MetadataPatch) (CommitResult, error) {
 	case len(patch) == 0:
 		return 0, errors.New("session: commit of an empty patch")
 	}
-	return s.commitIf(d.info.ID, patch, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
+	res, _, err := s.commitIf(d.info.ID, patch, nil, nil, startCommitMaxAttempts, s.freshBead, func(b beads.Bead) bool {
 		return d.Match(infoFromPersistedBead(b))
 	})
+	return res, err
 }
 
 // Holds reads d's row fresh and reports whether it still carries the facts d
